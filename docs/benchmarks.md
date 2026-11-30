@@ -319,9 +319,13 @@ neat_ai_forests compare runs/cohort-control/experiments.jsonl runs/cohort-exact/
 
 The 1.5× rule and the clean-comparison checks are applied by `compare`, so the
 decision is not worked out by hand. It prints `pass` or `miss` and exits 0, or
-prints `invalid` or `unmeasurable` and exits non-zero. An `invalid` or
-`unmeasurable` verdict leaves the legacy default in place and is not a
-negative result.
+prints `invalid` or `unmeasurable` and exits non-zero. It refuses any
+configuration difference other than the ranking mode and the five cohort-width
+knobs (`--candidates`, `--tree-roots`, `--top-k`, `--magnitude-scales`,
+`--combo-candidates`). An `invalid` verdict is not a measurement. An
+`unmeasurable` verdict (control improvement zero, negative or absent) is
+recorded here with both arms' numbers rather than as a ratio. Either leaves the
+legacy default in place.
 
 Keep the source/corpus identities and resolved family settings from the journals.
 Report `improvementPerWallHour`, acceptances and `exactCandidatesPerIteration`

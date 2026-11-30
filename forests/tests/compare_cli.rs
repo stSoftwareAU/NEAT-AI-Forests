@@ -47,6 +47,10 @@ fn invalid_pair_exits_non_zero_with_json_verdict() {
     assert!(reasons.contains(&"treatment journal has no run header"));
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with("compare: invalid:"), "stderr: {err}");
+    assert!(
+        err.contains("control journal has no run header"),
+        "stderr: {err}"
+    );
 }
 
 #[test]

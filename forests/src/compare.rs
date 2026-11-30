@@ -3,7 +3,8 @@
 //! The rule lives here and nowhere else: treatment (`--ranking-mode exact`)
 //! must reach at least [`REQUIRED_RATIO`] times the control's
 //! (`--ranking-mode legacy`) improvement per wall hour. Arms that differ in
-//! anything but the ranking mode, or that hit scorer failures or baseline
+//! anything but the ranking mode and the cohort-width knobs the protocol
+//! widens, or that hit scorer failures or baseline
 //! vetoes, are refused rather than scored.
 
 use crate::journal::{JournalLine, read_journal};
@@ -147,9 +148,35 @@ fn header(lines: &[JournalLine]) -> Option<Header<'_>> {
     })
 }
 
-fn has_summary(lines: &[JournalLine]) -> bool {
-    lines.iter().any(|l| matches!(l, JournalLine::Summary(_)))
+fn count_summaries(lines: &[JournalLine]) -> usize {
+    lines
+        .iter()
+        .filter(|l| matches!(l, JournalLine::Summary(_)))
+        .count()
 }
+
+fn count_headers(lines: &[JournalLine]) -> usize {
+    lines
+        .iter()
+        .filter(|l| matches!(l, JournalLine::RunHeader { .. }))
+        .count()
+}
+
+/// Config keys allowed to differ between arms: the five cohort-width knobs the
+/// protocol widens, the mode (checked separately), and paths (identity is
+/// checked through the incumbent checksum and corpus identity instead).
+const MAY_DIFFER: &[&str] = &[
+    "rankingMode",
+    "candidates",
+    "treeRoots",
+    "topK",
+    "magnitudeScales",
+    "comboCandidates",
+    "creature",
+    "trainingData",
+    "outputDir",
+    "cacheDir",
+];
 
 fn summarise(lines: &[JournalLine]) -> ArmSummary {
     let r = report_from_lines(lines);
@@ -188,10 +215,19 @@ pub fn compare_lines(control: &[JournalLine], treatment: &[JournalLine]) -> AbCo
     if th.is_none() {
         reasons.push("treatment journal has no run header".into());
     }
-    if !has_summary(control) {
+    for (name, lines) in [("control", control), ("treatment", treatment)] {
+        let (h, s) = (count_headers(lines), count_summaries(lines));
+        if h > 1 || s > 1 {
+            reasons.push(format!(
+                "{name} journal holds {} runs; use a fresh output directory per arm",
+                h.max(s)
+            ));
+        }
+    }
+    if count_summaries(control) == 0 {
         reasons.push("control journal has no summary line (run did not finish)".into());
     }
-    if !has_summary(treatment) {
+    if count_summaries(treatment) == 0 {
         reasons.push("treatment journal has no summary line (run did not finish)".into());
     }
     if let (Some(ch), Some(th)) = (&ch, &th) {
@@ -213,13 +249,28 @@ pub fn compare_lines(control: &[JournalLine], treatment: &[JournalLine]) -> AbCo
                 ch.corpus, th.corpus
             ));
         }
-        for key in ["timeout", "maxIterations", "scorerArgs"] {
-            if ch.config[key] != th.config[key] {
-                reasons.push(format!(
-                    "config {key} differs: control {} vs treatment {}",
-                    ch.config[key], th.config[key]
-                ));
+        match (ch.config.as_object(), th.config.as_object()) {
+            (Some(cc), Some(tc)) => {
+                let keys: std::collections::BTreeSet<&String> =
+                    cc.keys().chain(tc.keys()).collect();
+                for key in keys {
+                    if MAY_DIFFER.contains(&key.as_str()) {
+                        continue;
+                    }
+                    let (cv, tv) = (cc.get(key), tc.get(key));
+                    if cv != tv {
+                        let show = |v: Option<&serde_json::Value>| {
+                            v.map_or("absent".to_string(), |v| v.to_string())
+                        };
+                        reasons.push(format!(
+                            "config {key} differs: control {} vs treatment {}",
+                            show(cv),
+                            show(tv)
+                        ));
+                    }
+                }
             }
+            _ => reasons.push("a run header config is not a JSON object".into()),
         }
         if ch.arms != th.arms {
             reasons.push(format!(
@@ -309,8 +360,10 @@ pub fn compare_lines(control: &[JournalLine], treatment: &[JournalLine]) -> AbCo
 
 /// Read two journals and apply the predeclared A/B rule.
 pub fn compare_journals(control: &Path, treatment: &Path) -> Result<AbComparison, String> {
-    let c = read_journal(control)?;
-    let t = read_journal(treatment)?;
+    let c =
+        read_journal(control).map_err(|e| format!("control journal {}: {e}", control.display()))?;
+    let t = read_journal(treatment)
+        .map_err(|e| format!("treatment journal {}: {e}", treatment.display()))?;
     Ok(compare_lines(&c, &t))
 }
 
@@ -404,14 +457,6 @@ mod tests {
             cmp.treatment
                 .mean_exact_candidates_per_iteration
                 .is_some_and(|m| m > 0.0)
-        );
-        assert_eq!(
-            cmp.verdict,
-            decide(
-                cmp.control.improvement_per_wall_hour,
-                cmp.treatment.improvement_per_wall_hour
-            )
-            .0
         );
     }
 
@@ -525,8 +570,128 @@ mod tests {
         let missing = Path::new("/nonexistent/forests-compare/control.jsonl");
         let err = compare_journals(missing, missing).unwrap_err();
         assert!(
-            err.contains("/nonexistent/forests-compare/control.jsonl"),
+            err.starts_with("control journal /nonexistent/forests-compare/control.jsonl"),
             "{err}"
         );
+    }
+
+    /// Drop baselines and pin both summaries so the figures are exact.
+    fn with_gains(c: &mut Vec<JournalLine>, t: &mut Vec<JournalLine>, cx: f64, tx: f64) {
+        for (lines, x) in [(c, cx), (t, tx)] {
+            lines.retain(|l| !matches!(l, JournalLine::Baseline(_)));
+            for l in lines.iter_mut() {
+                if let JournalLine::Summary(s) = l {
+                    s.wall_ms = 3_600_000;
+                    s.opening_score = 0.0;
+                    s.final_score = x;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_and_a_half_times_passes() {
+        let (mut c, mut t) = pair();
+        with_gains(&mut c, &mut t, 0.002, 0.003);
+        let cmp = compare_lines(&c, &t);
+        assert_eq!(cmp.verdict, AbVerdict::Pass, "{:?}", cmp.reasons);
+        assert!((cmp.ratio.unwrap() - 1.5).abs() < 1e-9, "{:?}", cmp.ratio);
+    }
+
+    #[test]
+    fn just_under_one_and_a_half_times_misses() {
+        let (mut c, mut t) = pair();
+        with_gains(&mut c, &mut t, 0.002, 0.0029);
+        let cmp = compare_lines(&c, &t);
+        assert_eq!(cmp.verdict, AbVerdict::Miss, "{:?}", cmp.reasons);
+        assert!(cmp.ratio.unwrap() < 1.5);
+    }
+
+    #[test]
+    fn absent_treatment_improvement_is_unmeasurable() {
+        let (mut c, mut t) = pair();
+        with_gains(&mut c, &mut t, 0.002, 0.003);
+        for l in &mut t {
+            if let JournalLine::Summary(s) = l {
+                s.wall_ms = 0;
+            }
+        }
+        let cmp = compare_lines(&c, &t);
+        assert_eq!(cmp.verdict, AbVerdict::Unmeasurable, "{:?}", cmp.reasons);
+        assert_eq!(cmp.reasons.len(), 1, "{:?}", cmp.reasons);
+        assert!(cmp.reasons[0].contains("treatment improvement"));
+    }
+
+    #[test]
+    fn refuses_differing_scorer_args() {
+        let (c, mut t) = pair();
+        if let JournalLine::RunHeader { config, .. } = header_mut(&mut t) {
+            config["scorerArgs"] = serde_json::json!(["--different"]);
+        }
+        assert_one_reason(&compare_lines(&c, &t), "config scorerArgs differs");
+    }
+
+    #[test]
+    fn refuses_unlisted_config_difference_but_allows_cohort_width() {
+        let (c, mut t) = pair();
+        if let JournalLine::RunHeader { config, .. } = header_mut(&mut t) {
+            config["topK"] = serde_json::json!(999);
+            config["candidates"] = serde_json::json!(999);
+        }
+        assert!(compare_lines(&c, &t).reasons.is_empty());
+        if let JournalLine::RunHeader { config, .. } = header_mut(&mut t) {
+            config["minGain"] = serde_json::json!(123.0);
+        }
+        assert_one_reason(&compare_lines(&c, &t), "config minGain differs");
+    }
+
+    #[test]
+    fn refuses_non_object_config() {
+        let (c, mut t) = pair();
+        if let JournalLine::RunHeader { config, .. } = header_mut(&mut t) {
+            *config = serde_json::json!("nope");
+        }
+        let cmp = compare_lines(&c, &t);
+        assert_eq!(cmp.verdict, AbVerdict::Invalid);
+        assert!(cmp.reasons.iter().any(|r| r.contains("not a JSON object")));
+    }
+
+    #[test]
+    fn refuses_differing_arms() {
+        let (c, mut t) = pair();
+        if let JournalLine::RunHeader { arms, .. } = header_mut(&mut t) {
+            arms.push_str("-other");
+        }
+        assert_one_reason(&compare_lines(&c, &t), "arms differ");
+    }
+
+    #[test]
+    fn refuses_baseline_veto() {
+        let (c, mut t) = pair();
+        for l in &mut t {
+            if let JournalLine::Experiment(e) = l {
+                e.scorer_error = Some("baseline disagrees with local MSE".into());
+                break;
+            }
+        }
+        let cmp = compare_lines(&c, &t);
+        assert_eq!(cmp.verdict, AbVerdict::Invalid);
+        assert!(cmp.reasons.iter().any(|r| r.contains("scorer failure")));
+        assert!(cmp.reasons.iter().any(|r| r.contains("baseline veto")));
+    }
+
+    #[test]
+    fn refuses_missing_control_summary() {
+        let (mut c, t) = pair();
+        c.retain(|l| !matches!(l, JournalLine::Summary(_)));
+        assert_one_reason(&compare_lines(&c, &t), "control journal has no summary");
+    }
+
+    #[test]
+    fn refuses_appended_journal() {
+        let (c, t) = pair();
+        let mut doubled = c.clone();
+        doubled.extend(c);
+        assert_one_reason(&compare_lines(&doubled, &t), "fresh output directory");
     }
 }
