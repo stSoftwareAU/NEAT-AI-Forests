@@ -15,6 +15,10 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   journalled and reported separately. Older scorers use legacy promotion.
   The legacy default and cohort-width defaults remain pending a production
   A/B meeting the 1.5× improvement-per-wall-hour bar.
+- **A/B verdict (Issue #136).** `neat_ai_forests compare <control.jsonl>
+  <treatment.jsonl>` applies the predeclared 1.5× improvement-per-wall-hour
+  rule to two journals and reports `pass`, `miss`, `invalid` or
+  `unmeasurable`; the last two exit non-zero. It runs nothing.
 
 - **Random arms (Issue #147).** `--refine-leaves`, `--refit-every`,
   `--hidden-features` and `--linear-leaf-conditions` are now optional: left

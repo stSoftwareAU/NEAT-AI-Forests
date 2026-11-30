@@ -248,6 +248,13 @@ enum Command {
         /// Journal path.
         journal: PathBuf,
     },
+    /// Apply the predeclared exact-ranking A/B rule (Issue #136) to a control and a treatment journal.
+    Compare {
+        /// Control journal (`--ranking-mode legacy`).
+        control: PathBuf,
+        /// Treatment journal (`--ranking-mode exact`).
+        treatment: PathBuf,
+    },
     /// Export `f0..fN,residual,correction` CSV for the XGBoost control experiment.
     ExportMatrix {
         /// Output CSV path (a `.meta.json` sidecar is written beside it).
@@ -380,9 +387,26 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let Some(Command::Compare { control, treatment }) = &cli.command {
+        return match neat_ai_forests::compare_journals(control, treatment) {
+            Ok(c) => {
+                println!("{}", serde_json::to_string_pretty(&c).unwrap_or_default());
+                if c.verdict.is_decided() {
+                    ExitCode::SUCCESS
+                } else {
+                    eprintln!("compare: {}: {}", c.verdict.as_str(), c.reasons.join("; "));
+                    ExitCode::FAILURE
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (Some(creature), Some(training)) = (cli.creature.clone(), cli.training_data.clone()) else {
         eprintln!(
-            "usage: neat_ai_forests <creature.json> <training-data-dir> [OPTIONS]\n       neat_ai_forests report <experiments.jsonl>\n       neat_ai_forests <creature.json> <training-data-dir> export-matrix|import-xgboost [OPTIONS]"
+            "usage: neat_ai_forests <creature.json> <training-data-dir> [OPTIONS]\n       neat_ai_forests report <experiments.jsonl>\n       neat_ai_forests compare <control.jsonl> <treatment.jsonl>\n       neat_ai_forests <creature.json> <training-data-dir> export-matrix|import-xgboost [OPTIONS]"
         );
         return ExitCode::FAILURE;
     };
@@ -511,8 +535,10 @@ fn main() -> ExitCode {
                 *allow_missing_divergence,
             ));
         }
-        // Both are handled before the creature and corpus are required.
-        Some(Command::Report { .. }) | Some(Command::PruneLearnings { .. }) => unreachable!(),
+        // These are handled before the creature and corpus are required.
+        Some(Command::Report { .. })
+        | Some(Command::Compare { .. })
+        | Some(Command::PruneLearnings { .. }) => unreachable!(),
         None => {}
     }
     let cancel = CancelToken::new();

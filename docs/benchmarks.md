@@ -278,7 +278,7 @@ alone neither file learnings nor qualify a near-winner for combination carry-for
 ### Production A/B status and decision rule
 
 **Not run on production.** Production inputs remain unavailable in the
-26 November recheck below. The generated fixtures below cannot measure
+30 November recheck below. The generated fixtures below cannot measure
 production improvement per wall hour. There is no production ratio or
 production negative result to report.
 The default remains `--ranking-mode legacy`, with 64 candidates, 8 tree roots,
@@ -314,7 +314,22 @@ neat_ai_forests "${COMMON[@]}" --ranking-mode exact --output-dir runs/cohort-exa
   --magnitude-scales 1.0,0.875,0.75,0.5,0.25,0.125 --combo-candidates 16
 
 scripts/report-experiments.sh runs/cohort-control/experiments.jsonl runs/cohort-exact/experiments.jsonl
+neat_ai_forests compare runs/cohort-control/experiments.jsonl runs/cohort-exact/experiments.jsonl
 ```
+
+The 1.5× rule and the clean-comparison checks are applied by `compare`, so the
+decision is not worked out by hand. It prints `pass` or `miss` and exits 0, or
+prints `invalid` or `unmeasurable` and exits non-zero. It refuses a
+difference in any config key other than the ranking mode, the five cohort-width
+knobs (`--candidates`, `--tree-roots`, `--top-k`, `--magnitude-scales`,
+`--combo-candidates`) and the four path keys (`creature`, `trainingData`,
+`outputDir`, `cacheDir`), whose identity is checked through the source checksum
+and corpus identity instead. It also refuses a control whose five cohort-width knobs
+are not today's defaults (the control command above). It does not check the
+other settings against defaults, only that the two arms share them. An `invalid` verdict is not a measurement. An
+`unmeasurable` verdict (control improvement zero, negative or absent) is
+recorded here with both arms' numbers rather than as a ratio. Either leaves the
+legacy default in place.
 
 Keep the source/corpus identities and resolved family settings from the journals.
 Report `improvementPerWallHour`, acceptances and `exactCandidatesPerIteration`
@@ -489,6 +504,23 @@ improvement per actual wall hour, acceptances, exact candidates per iteration,
 wall split, rank comparisons, scorer failures, fallback executions and baseline
 vetoes remain unmeasured. The 1.5× ratio is unevaluated; missing inputs do not
 establish a negative result or a zero-gain control. Legacy defaults remain.
+
+### Production-input recheck (30 November 2026)
+
+On container host `vibe-coder-26951` (Linux), a bounded search of `/home/vibe`,
+`/workspace`, `/tmp`, `/var/tmp`, `/mnt`, `/media`, `/srv` and `/opt`
+(excluding build and dependency caches) for `.bin` files over 10 MB and
+creature JSON over 2 MB found only cargo incremental build artefacts and npm
+registry metadata. `/data` is absent and no scorer, champion or corpus
+environment variables are set. No production trial ran; the A/B remains an
+owner step on the training host, now ending in the `compare` command above.
+
+A second search later the same day, on the same host, again found only build
+artefacts and registry metadata, and no scorer on `PATH`. That pass had about
+3900 seconds left. The two sequential 2700-second arms need 5400 seconds, so the
+A/B could not have finished even with inputs present. Width tuning against
+production `promote` cost was not attempted, because it needs the same inputs.
+No ratio, positive or negative, exists. Legacy defaults remain.
 
 ## What to do with the answer
 

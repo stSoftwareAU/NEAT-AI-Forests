@@ -1473,7 +1473,7 @@ pub fn print_run_summary(r: &RunResult) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::baseline::fake::{CohortScorer, LocalMseScorer, Verification};
     use crate::config::RankingMode;
@@ -1484,7 +1484,7 @@ mod tests {
 
     /// target = x0 + 0.3·[x1 > 0] + 0.2·[x2 > 0.5]; identity incumbent leaves two
     /// stump-shaped residual regions for sequential boosting to find.
-    fn fixture() -> (tempfile::TempDir, ForestsConfig) {
+    pub(crate) fn fixture() -> (tempfile::TempDir, ForestsConfig) {
         let tmp = tempfile::tempdir().unwrap();
         let train = tmp.path().join("train");
         std::fs::create_dir_all(&train).unwrap();
