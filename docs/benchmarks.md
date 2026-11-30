@@ -322,7 +322,9 @@ decision is not worked out by hand. It prints `pass` or `miss` and exits 0, or
 prints `invalid` or `unmeasurable` and exits non-zero. It refuses any
 configuration difference other than the ranking mode and the five cohort-width
 knobs (`--candidates`, `--tree-roots`, `--top-k`, `--magnitude-scales`,
-`--combo-candidates`). An `invalid` verdict is not a measurement. An
+`--combo-candidates`), and it refuses a control whose five cohort-width knobs
+are not today's defaults (the control command above). It does not check the
+other settings against defaults, only that the two arms share them. An `invalid` verdict is not a measurement. An
 `unmeasurable` verdict (control improvement zero, negative or absent) is
 recorded here with both arms' numbers rather than as a ratio. Either leaves the
 legacy default in place.

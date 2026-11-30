@@ -4,9 +4,10 @@
 //! must reach at least [`REQUIRED_RATIO`] times the control's
 //! (`--ranking-mode legacy`) improvement per wall hour. Arms that differ in
 //! anything but the ranking mode and the cohort-width knobs the protocol
-//! widens, or that hit scorer failures or baseline
-//! vetoes, are refused rather than scored.
+//! widens, whose control does not use today's width defaults, or that hit
+//! scorer failures or baseline vetoes, are refused rather than scored.
 
+use crate::config::ForestsConfig;
 use crate::journal::{JournalLine, read_journal};
 use crate::report::report_from_lines;
 use serde::Serialize;
@@ -162,6 +163,16 @@ fn count_headers(lines: &[JournalLine]) -> usize {
         .count()
 }
 
+/// Cohort-width knobs the control must leave at today's defaults
+/// (`ForestsConfig::default()`); the treatment may widen them.
+const CONTROL_DEFAULT_KEYS: &[&str] = &[
+    "candidates",
+    "treeRoots",
+    "topK",
+    "magnitudeScales",
+    "comboCandidates",
+];
+
 /// Config keys allowed to differ between arms: the five cohort-width knobs the
 /// protocol widens, the mode (checked separately), and paths (identity is
 /// checked through the incumbent checksum and corpus identity instead).
@@ -286,6 +297,22 @@ pub fn compare_lines(control: &[JournalLine], treatment: &[JournalLine]) -> AbCo
             "control rankingMode is {} but must be \"legacy\"",
             ch.config["rankingMode"]
         ));
+    }
+    if let Some(ch) = &ch {
+        let defaults = serde_json::to_value(ForestsConfig::default()).unwrap_or_default();
+        for key in CONTROL_DEFAULT_KEYS {
+            if ch.config.get(key) != defaults.get(key) {
+                reasons.push(format!(
+                    "control config {key} is {} but today's default is {}",
+                    ch.config
+                        .get(key)
+                        .map_or("absent".to_string(), |v| v.to_string()),
+                    defaults
+                        .get(key)
+                        .map_or("absent".to_string(), |v| v.to_string())
+                ));
+            }
+        }
     }
     if let Some(th) = &th
         && th.config["rankingMode"].as_str() != Some("exact")
@@ -413,6 +440,15 @@ mod tests {
         let (tmp, mut cfg) = fixture();
         cfg.ranking_mode = mode;
         cfg.max_iterations = Some(2);
+        if mode == RankingMode::Legacy {
+            // The control runs today's width defaults.
+            let d = ForestsConfig::default();
+            cfg.candidates = d.candidates;
+            cfg.tree_roots = d.tree_roots;
+            cfg.top_k = d.top_k;
+            cfg.magnitude_scales = d.magnitude_scales;
+            cfg.combo_candidates = d.combo_candidates;
+        }
         run_forests(&cfg, scorer, &CancelToken::new()).unwrap();
         let lines = read_journal(&cfg.output_dir.join("experiments.jsonl")).unwrap();
         (tmp, lines)
@@ -611,9 +647,14 @@ mod tests {
     fn absent_treatment_improvement_is_unmeasurable() {
         let (mut c, mut t) = pair();
         with_gains(&mut c, &mut t, 0.002, 0.003);
+        // `report` falls back to the timestamp span when `wall_ms` is zero, and the
+        // real run's whole-second timestamps may straddle a boundary. Pin them all.
         for l in &mut t {
-            if let JournalLine::Summary(s) = l {
-                s.wall_ms = 0;
+            match l {
+                JournalLine::Summary(s) => s.wall_ms = 0,
+                JournalLine::RunHeader { timestamp_unix, .. } => *timestamp_unix = 1,
+                JournalLine::Experiment(e) => e.timestamp_unix = 1,
+                _ => {}
             }
         }
         let cmp = compare_lines(&c, &t);
@@ -643,6 +684,34 @@ mod tests {
             config["minGain"] = serde_json::json!(123.0);
         }
         assert_one_reason(&compare_lines(&c, &t), "config minGain differs");
+    }
+
+    #[test]
+    fn refuses_control_that_is_not_todays_defaults() {
+        let (c, t) = pair();
+        for (key, value) in [
+            ("candidates", serde_json::json!(256)),
+            ("treeRoots", serde_json::json!(32)),
+            ("topK", serde_json::json!(64)),
+            ("magnitudeScales", serde_json::json!([1.0])),
+            ("comboCandidates", serde_json::json!(9)),
+        ] {
+            let mut c = c.clone();
+            if let JournalLine::RunHeader { config, .. } = header_mut(&mut c) {
+                config[key] = value;
+            }
+            // Widening the control alone is also a difference from the treatment
+            // only when the treatment keeps the default, so match the treatment.
+            let mut t = t.clone();
+            if let (
+                JournalLine::RunHeader { config: cc, .. },
+                JournalLine::RunHeader { config: tc, .. },
+            ) = (header_mut(&mut c), header_mut(&mut t))
+            {
+                tc[key] = cc[key].clone();
+            }
+            assert_one_reason(&compare_lines(&c, &t), &format!("control config {key} is"));
+        }
     }
 
     #[test]

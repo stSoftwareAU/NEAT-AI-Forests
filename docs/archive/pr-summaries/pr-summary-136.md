@@ -28,7 +28,7 @@ Record the verdict and both arms' figures in `docs/benchmarks.md`.
 ### Essential Design Decisions
 
 - A control improvement per wall hour that is zero, negative or absent gives `unmeasurable`, not `pass` or `miss`. Read literally, "at least 1.5× control" passes any treatment when the control is 0 or negative. The existing benchmarks text already says such a case is reported "rather than dividing by zero or treating it as a pass".
-- The arms may differ only in `rankingMode`, the five cohort-width knobs the protocol widens (`candidates`, `treeRoots`, `topK`, `magnitudeScales`, `comboCandidates`) and the path fields. A difference in any other `config` key, the seed, the source checksum, the corpus identity or `arms` makes the comparison `invalid`.
+- The arms may differ only in `rankingMode`, the five cohort-width knobs the protocol widens (`candidates`, `treeRoots`, `topK`, `magnitudeScales`, `comboCandidates`) and the path fields. The control's five width knobs must also equal `ForestsConfig::default()` (64 candidates, 8 tree roots, top-k 16, scales 1.0,0.5,0.25, 4 combinations), so "control is today's defaults" is enforced for the width knobs. Other settings are only required to match between the arms; `compare` does not check them against defaults. A difference in any other `config` key, the seed, the source checksum, the corpus identity or `arms` makes the comparison `invalid`.
 - A treatment experiment that did not run exact ranking makes the comparison `invalid`. That happens when a scorer without cohort support silently falls back to the legacy loop. A journal holding more than one run, any scorer failure and any baseline veto are also `invalid`.
 - `invalid` is not a measurement. Every verdict other than `pass` leaves `--ranking-mode legacy` as the default.
 
@@ -76,7 +76,7 @@ flowchart LR
 
 On the completion-check retry, the Spec reviewer was re-run on a general-purpose sub-agent over the new diff and the issue body. It downgraded the cohort-width criterion from `partial` to `missing`, and that verdict is recorded above. It also asked whether host-search logs belong in `docs/benchmarks.md`. They stay there, because the protocol's own status paragraph points to them as the reason no production result exists.
 
-The Spec reviewer also judged the zero-control case to be implemented wrongly against the literal "at least 1.5× control". The author keeps `unmeasurable`, for the reason given under Essential Design Decisions. Its note that `compare` does not check that the control uses today's defaults is answered by the whole-config check added after review: only the five width knobs, the mode and the paths may differ.
+The Spec reviewer also judged the zero-control case to be implemented wrongly against the literal "at least 1.5× control". The author keeps `unmeasurable`, for the reason given under Essential Design Decisions. Its note that `compare` does not check that the control uses today's defaults is answered in two parts. The whole-config check requires the arms to match except for the five width knobs, the mode and the paths. A separate check, added after a later review, refuses a control whose five width knobs differ from `ForestsConfig::default()`. Settings outside those five that both arms share (for example `--min-improvement`) are not compared with defaults; the frozen control command in `docs/benchmarks.md` owns them.
 
 ## Standards Review
 
@@ -90,11 +90,11 @@ The Spec reviewer also judged the zero-control case to be implemented wrongly ag
 
 ## Test Plan
 
-- Added: `forests/src/compare.rs` unit tests (23), covering:
+- Added: `forests/src/compare.rs` unit tests (24), covering:
   - the ratio boundaries;
   - concrete `Pass`/`Miss`;
-  - `unmeasurable` for a zero control and for an absent treatment figure;
-  - one refusal per rule, each changing one thing in a real legacy/exact journal pair and asserting the specific reason: seed, checksum, corpus, timeout, `scorerArgs`, an unlisted config key (`minGain`) while `topK`/`candidates` may differ, `arms`, a non-object config, swapped modes, a missing summary on either side, an appended journal, a treatment that fell back to legacy, a scorer failure and a baseline veto;
+  - `unmeasurable` for a zero control and for an absent treatment figure (the treatment's timestamps are pinned so the report's wall-time fallback cannot depend on the clock);
+  - one refusal per rule, each changing one thing in a real legacy/exact journal pair and asserting the specific reason: seed, checksum, corpus, timeout, `scorerArgs`, an unlisted config key (`minGain`) while `topK`/`candidates` may differ, `arms`, a non-object config, a control whose width knobs are not today's defaults (each of the five), swapped modes, a missing summary on either side, an appended journal, a treatment that fell back to legacy, a scorer failure and a baseline veto;
   - read-error prefixes.
 - Added: `forests/tests/compare_cli.rs` (3 tests): `invalid` exit code, JSON and stderr reasons; read error naming the path; `--help`.
 - No existing test changed in behaviour. `forests/tests/readme_contract.rs` is byte-identical to the base.
