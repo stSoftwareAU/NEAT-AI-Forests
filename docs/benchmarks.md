@@ -314,7 +314,14 @@ neat_ai_forests "${COMMON[@]}" --ranking-mode exact --output-dir runs/cohort-exa
   --magnitude-scales 1.0,0.875,0.75,0.5,0.25,0.125 --combo-candidates 16
 
 scripts/report-experiments.sh runs/cohort-control/experiments.jsonl runs/cohort-exact/experiments.jsonl
+neat_ai_forests compare runs/cohort-control/experiments.jsonl runs/cohort-exact/experiments.jsonl
 ```
+
+The 1.5× rule and the clean-comparison checks are applied by `compare`, so the
+decision is not worked out by hand. It prints `pass` or `miss` and exits 0, or
+prints `invalid` or `unmeasurable` and exits non-zero. An `invalid` or
+`unmeasurable` verdict leaves the legacy default in place and is not a
+negative result.
 
 Keep the source/corpus identities and resolved family settings from the journals.
 Report `improvementPerWallHour`, acceptances and `exactCandidatesPerIteration`
@@ -489,6 +496,16 @@ improvement per actual wall hour, acceptances, exact candidates per iteration,
 wall split, rank comparisons, scorer failures, fallback executions and baseline
 vetoes remain unmeasured. The 1.5× ratio is unevaluated; missing inputs do not
 establish a negative result or a zero-gain control. Legacy defaults remain.
+
+### Production-input recheck (30 November 2026)
+
+On container host `vibe-coder-26951` (Linux), a bounded search of `/home/vibe`,
+`/workspace`, `/tmp`, `/var/tmp`, `/mnt`, `/media`, `/srv` and `/opt`
+(excluding build and dependency caches) for `.bin` files over 10 MB and
+creature JSON over 2 MB found only cargo incremental build artefacts and npm
+registry metadata. `/data` is absent and no scorer, champion or corpus
+environment variables are set. No production trial ran; the A/B remains an
+owner step on the training host, now ending in the `compare` command above.
 
 ## What to do with the answer
 

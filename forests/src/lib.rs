@@ -24,6 +24,7 @@
 //! | XGBoost control | [`xgboost`] | #13 |
 //! | oblique splits | [`oblique`] | #14 |
 //! | economics report | [`report`] | #15 |
+//! | A/B verdict for exact ranking | [`compare`] | #136 |
 //! | enhancement bundle at re-entry | [`enhancements`] | Rebase#65 |
 //!
 //! Cheap search (histograms, samples, random guesses) only ever *proposes*
@@ -36,6 +37,7 @@ pub mod baseline;
 pub mod bins;
 pub mod cancel;
 pub mod candidates;
+pub mod compare;
 pub mod config;
 pub mod corpus;
 pub mod enhancements;
@@ -66,6 +68,7 @@ pub use baseline::{AuthoritativeBaseline, ParityPolicy, establish_baseline};
 pub use bins::{BinCache, BinCacheError, DEFAULT_BINS, ensure_bin_cache};
 pub use cancel::CancelToken;
 pub use candidates::{Candidate, CandidateConfig, generate_candidates};
+pub use compare::{AbComparison, AbVerdict, compare_journals};
 pub use config::{ForestsConfig, GraftConstants, GrowthPolicy};
 pub use corpus::{CorpusInfo, corpus_info};
 pub use enhancements::EnhancementLog;

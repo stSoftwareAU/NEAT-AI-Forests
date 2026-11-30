@@ -21,6 +21,7 @@ fn help() -> String {
     let mut all = help_for(&[]);
     for sub in [
         "report",
+        "compare",
         "export-matrix",
         "import-xgboost",
         "prune-learnings",

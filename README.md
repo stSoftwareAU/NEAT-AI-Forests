@@ -189,6 +189,7 @@ the full corpus in the same call as its parent.
 ```text
 neat_ai_forests <creature.json> <training-data-dir> [OPTIONS]
 neat_ai_forests report <experiments.jsonl>
+neat_ai_forests compare <control.jsonl> <treatment.jsonl>
 neat_ai_forests <creature.json> <training-data-dir> export-matrix  [--out CSV] [--max-records N] [--output J]
 neat_ai_forests <creature.json> <training-data-dir> import-xgboost --dump dump.json [--output J] [--allow-missing-divergence]
 neat_ai_forests prune-learnings --dir <learnings-dir> [--corpus ID] [--host H] [--dry-run]
@@ -391,6 +392,8 @@ run that accepted nothing and a negative delta is reported rather than hidden.
 - `summary` — stop reason, iterations, acceptances, opening/final score, wall time.
 
 `neat_ai_forests report` folds the journal into the economics metrics: cumulative improvement, **improvement per wall-clock hour**, time to first acceptance, candidates per minute, search vs scorer time, screen false-positive/negative rates, and per-strategy / per-backend / per-depth winner counts and accepted gain. It also emits `rankComparisons` rows (exact rank versus hypothetical screen rank), `exactCandidatesPerIteration` (cohort candidates, or legacy full-scored candidates), separate ranking/verification times and a wall split. `verificationScorerMs` is included in `fullScorerMs`; do not add it twice. `scripts/report-experiments.sh` compares several journals side by side, and groups runs by their randomly drawn family arms (`forests-arms`, #147).
+
+`neat_ai_forests compare <control.jsonl> <treatment.jsonl>` reads two journals and applies the predeclared exact-ranking A/B rule (#136). It prints a JSON verdict: `pass` when the treatment's improvement per wall hour is at least 1.5× the control's, `miss` below that. It reports `invalid` when the arms are not a clean comparison (differing seed, source checksum, corpus, budget, scorer arguments or arms, a wrong ranking mode, or any scorer failure or baseline veto) and `unmeasurable` when the control has no positive improvement per wall hour. Those two write the reasons to stderr and exit non-zero. It runs nothing; it only reads journals.
 
 ---
 
@@ -778,6 +781,7 @@ NEAT-AI-Forests/
 │   │   ├── bins.rs            # quantile-bin cache (#3)
 │   │   ├── cancel.rs          # SIGINT/SIGTERM cooperative cancellation
 │   │   ├── candidates.rs      # candidate population (#8)
+│   │   ├── compare.rs         # exact-ranking A/B verdict from two journals (#136)
 │   │   ├── config.rs          # ForestsConfig + validation
 │   │   ├── corpus.rs          # corpus identity + bounded-memory streaming
 │   │   ├── enhancements.rs    # accepted patches filed for Rebase (Rebase#65)
