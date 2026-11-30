@@ -101,4 +101,12 @@
 # Existing real-scorer tests retain their external-binary prerequisite; this
 # check does not claim a live scorer/GPU performance result. The version gate
 # and its refusal of the next unhandled breaking release remain unchanged.
-0.23.2
+#
+# 0.23.2 -> 0.25.2 (PR #154): the automatic release-pin move took
+# `forests/Cargo.toml` and `Cargo.lock` to neat-core v0.25.2 (with Rebase
+# v0.1.14), which trips this gate on the 0.24 and 0.25 minors. Forests builds
+# and passes its tests against that release unchanged, so no source change is
+# needed. Verified against the pinned v0.25.2 with
+# `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+# and `cargo test --workspace --all-features --locked`, which both pass.
+0.25.2

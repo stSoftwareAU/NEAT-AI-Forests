@@ -99,7 +99,7 @@ The Spec reviewer also judged the zero-control case to be implemented wrongly ag
 - Added: `forests/tests/compare_cli.rs` (3 tests): `invalid` exit code, JSON and stderr reasons; read error naming the path; `--help`.
 - No existing test changed in behaviour. `forests/tests/readme_contract.rs` is byte-identical to the base.
 - Not covered through the binary: the exit-0 path for `pass`/`miss`. A valid journal pair can only be produced with a scorer, and the integration tests have none. The mapping is `AbVerdict::is_decided`, which `forests/src/compare.rs::tests::verdict_names_and_decided_flag` covers.
-- `timeout 1700 ./quality.sh < /dev/null` on head `2e43af5`: all checks passed (232 unit tests, integration/contract tests, Clippy, fmt, docs, lint). `NEAT_SCORER_BIN` is unset in this container, so `real_scorer` ran without a real scorer and TypeScript parity was not exercised.
+- `timeout 1700 ./quality.sh < /dev/null` on the working tree after the merge of `Develop` and the neat-core v0.25.2 / Rebase v0.1.14 pin move: all checks passed (233 unit tests, integration/contract tests, Clippy, fmt, docs, lint). `neat-core.expected-version` was raised to 0.25.2 so the release-pin gate (`scripts/check-neat-core-version.sh`, `scripts/test-check-neat-core-version.sh`) passes; no Forests source change was needed for that bump. `NEAT_SCORER_BIN` is unset in this container, so `real_scorer` ran without a real scorer and TypeScript parity was not exercised.
 
 Delivery checklist:
 
