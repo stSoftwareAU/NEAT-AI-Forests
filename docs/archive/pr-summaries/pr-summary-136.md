@@ -1,113 +1,111 @@
 ## Summary
 
-Refreshed production-input availability and real-scorer validation in
-`docs/benchmarks.md`. Clarified that the example treatment must be tuned on
-production inputs and frozen before the A/B. Preserved the merged implementation
-and legacy defaults. Production tuning and A/B remain unfinished. Part of #136.
-The completion retry records another bounded input search and independent Spec
-and Standards reviews; it does not supply the missing production measurements.
+Adds `neat_ai_forests compare <control.jsonl> <treatment.jsonl>`. The command
+encodes the predeclared exact-ranking A/B rule, so the training-host A/B ends
+in a verdict the code computes, not one worked out by hand. The verdict is
+`pass` when the treatment's improvement per wall hour is at least 1.5× the
+control's, and `miss` below that; both exit 0. Arms that are not a clean
+comparison get `invalid`, and a zero, negative or absent control figure gets
+`unmeasurable`; both exit non-zero with the reasons on stderr.
+
+The ranking implementation, journal fields and `report` rank-comparison rows
+were merged earlier (#150, #151, #152) and are unchanged here. The production
+A/B still has not run: this container again has no production champion or
+corpus. Part of #136.
+
+Owner step: on the training host, run the frozen control and treatment
+commands in `docs/benchmarks.md` ("Production A/B status and decision rule"),
+then `neat_ai_forests compare runs/cohort-control/experiments.jsonl runs/cohort-exact/experiments.jsonl`.
+Record the verdict and both arms' figures in `docs/benchmarks.md`.
 
 ## Spec
 
 ### Intent and Rationale
 
-- Continue the remaining production experiment without redoing the merged ranking implementation.
-- Keep generated-fixture correctness results separate from production economics.
+- Earlier runs could only re-record that production inputs are missing. This run instead makes the remaining owner step mechanical and ends it in one owner of the 1.5× rule (`compare::decide`).
+- Each arm's figures come from the existing `report_from_lines`, so `compare` recomputes nothing that `report` already owns.
 
 ### Essential Design Decisions
 
-- Keep legacy ranking and existing cohort defaults until valid production evidence satisfies the predeclared 1.5× criterion.
-- Tune width against measured legacy promotion cost, include diagnostics and verification, then freeze treatment settings before either 2700-second trial.
-- Missing inputs leave production metrics unmeasured; they establish neither a negative result nor a zero-gain control.
+- A control improvement per wall hour that is zero, negative or absent gives `unmeasurable`, not `pass` or `miss`. Read literally, "at least 1.5× control" passes any treatment when the control is 0 or negative. The existing benchmarks text already says such a case is reported "rather than dividing by zero or treating it as a pass".
+- The arms may differ only in `rankingMode`, the five cohort-width knobs the protocol widens (`candidates`, `treeRoots`, `topK`, `magnitudeScales`, `comboCandidates`) and the path fields. A difference in any other `config` key, the seed, the source checksum, the corpus identity or `arms` makes the comparison `invalid`.
+- A treatment experiment that did not run exact ranking makes the comparison `invalid`. That happens when a scorer without cohort support silently falls back to the legacy loop. A journal holding more than one run, any scorer failure and any baseline veto are also `invalid`.
+- `invalid` is not a measurement. Every verdict other than `pass` leaves `--ranking-mode legacy` as the default.
 
 ### Undiscoverable Facts
 
-- Local searches on Linux aarch64 host label `GRQ-23` found no verified production champion, matching binary corpus or retained experiment journal. No production paths were supplied; no training-host filesystem was inspected.
-- `/data` is absent. `/home/agent`, `/root` and the workspace volume's `lost+found` were unreadable. Located GRQ creatures are fixtures or historical quarantine captures.
-- The previous scorer binary was absent. Rebuilding the same source commit reproduced its recorded SHA-256.
-- The completion retry at `a4a7497` again found no verified production inputs or retained journals. No production paths were supplied in the issue body or comments. The executor's additional availability record is in `docs/benchmarks.md`.
-- Separate independent reviewers received only the proposed branch diff and issue body (Spec), or that diff and the requested repository `CODING-STANDARDS.md` path (Standards). The standards file is absent; unrelated sibling standards were not substituted.
+- On container host `vibe-coder-26951`, a bounded search for `.bin` files over 10 MB and creature JSON over 2 MB found only cargo build artefacts and npm registry metadata. `/data` is absent, and no scorer, champion or corpus variables are set (`docs/benchmarks.md`, "Production-input recheck (30 November 2026)").
+- The protocol needs two sequential 2700-second arms (5400 s), which is more than this run's whole remaining budget even if inputs had existed.
+- The defined `spec-reviewer` and `standards-reviewer` agents failed with HTTP 429 (`You've reached your Fable limit`). The same briefs were re-run on general-purpose sub-agents, which were given only the diff and the issue body (Spec) or the diff and `/workspace/CODING-STANDARDS.md` (Standards). This repository has no `CODING-STANDARDS.md` of its own.
 
 ## Evidence
 
-- Scorer source: clean commit `a164969ac4d96ff39eace7086ad22c0538d95705`, manifest `1.1.110`, neat-core `v0.23.7`. Built with `cargo build --locked --release --bin rust_scorer`, using `rustc 1.99.1`. Binary SHA-256: `8e6e46de1faf4ed46867e55e5ac2422c149932a5124d605c28a6e1099f77e26a`; help confirms `--cohort`. This identifies the validation binary, not a production installation.
-- GitHub REST reads through `gh api` confirmed scorer prerequisite #683 is closed, scorer PR #684 is merged and Forests PR #151 is merged. Initial GraphQL reads failed with `API rate limit already exceeded`; REST succeeded.
-- Existing `forests/tests/real_scorer.rs::real_cohort_matches_standalone_scores_and_ordering_for_generated_grafts` passed, checking bit-identical cohort/standalone scores and ordering. The same suite exercised ordinary verification, directory fallback and CLI selection.
-- Existing `forests/src/report.rs::tests::exact_rank_report_keeps_ranking_verification_and_diagnostics_separate` and `forests/src/run.rs::tests::exact_loop_ranks_every_valid_candidate_but_files_only_verified_verdicts` passed. Source review confirmed full-cohort ranking and subsequent ordinary winner/parent verification in `forests/src/promote.rs:263` and legacy defaults in `forests/src/config.rs:363`.
-- Documentation-only backend/CLI record; no visual surface or runtime behaviour changed. Provenance: #136 — Rank every graft candidate exactly on the full corpus with scorer delta mode, and retire the 5 % screen for them.
+Backend/CLI change; no visual surface.
+
+```mermaid
+flowchart LR
+    C[control journal<br/>--ranking-mode legacy] --> R[report_from_lines]
+    T[treatment journal<br/>--ranking-mode exact] --> R
+    R --> V{clean comparison?}
+    V -- no --> I[invalid, exit 1]
+    V -- yes --> D{control Δ/h > 0?}
+    D -- no --> U[unmeasurable, exit 1]
+    D -- yes --> X{treatment / control ≥ 1.5}
+    X -- yes --> P[pass, exit 0]
+    X -- no --> M[miss, exit 0]
+```
+
+- `forests/src/compare.rs`: `decide`, `compare_lines`, `compare_journals` and 23 unit tests. Every journal-based test starts from real `run_forests` journals (legacy and exact arms) built on the shared run-loop fixture and `baseline::fake::CohortScorer`.
+- `forests/tests/compare_cli.rs`: the binary's `invalid` exit code, JSON stdout and stderr reasons, the read-error path and `--help`.
+- Provenance: #136 (Rank every graft candidate exactly on the full corpus with scorer delta mode, and retire the 5 % screen for them).
 
 ## Acceptance Criteria
 
 <!-- vibe-spec-review inputs="diff+issue-body" -->
 
-- **missing** — A/B on the production protocol in `docs/benchmarks.md` (same creature, seed and budget; control is today's defaults). Report Δscore per wall hour, acceptances, candidates scored exactly per iteration, and the wall split. — evidence: `docs/benchmarks.md::Production-input recheck (26 November 2026)` — reviewer: missing — reason: production inputs are unavailable, neither sequential 2700-second trial ran and all required production metrics remain unmeasured. Correctness checks do not satisfy this criterion.
-- **partial** — Journal fields for the new path, and a `report` row comparing exact rank with what the 5 % screen would have ranked. — evidence: `docs/benchmarks.md::Production-input recheck (26 November 2026)` — reviewer: partial — reason: this documentation-only diff reports existing compatibility tests but contains neither the journal/report implementation nor report output demonstrating the comparison. The earlier author assessment of met is replaced with the reviewer's partial verdict; this evidence limit does not establish that the merged implementation is absent.
-- **partial** — Predeclared success: Δscore per wall hour at least 1.5× control. Otherwise record the negative result in `docs/benchmarks.md` and keep the old path as the default. — evidence: `docs/benchmarks.md::Production A/B status and decision rule` — reviewer: partial — reason: the rule and legacy defaults are documented, but no measured production success or negative result exists. Runtime default preservation cannot be independently verified from this diff.
-- **partial** — Widen the cohort (`--candidates`, `--tree-roots`, magnitude variants, combinations) until that call costs about what `promote` costs today. — evidence: `docs/benchmarks.md::Production A/B status and decision rule` and `docs/benchmarks.md::Production-input recheck (26 November 2026)` — reviewer: partial — reason: measuring promotion cost, tuning the controls and freezing settings are documented, but production cost and treatment width remain unmeasured; the example is explicitly not production-tuned.
+- **missing** — A/B on the production protocol in `docs/benchmarks.md` (same creature, seed and budget; control is today's defaults). Report Δscore per wall hour, acceptances, candidates scored exactly per iteration, and the wall split. — reviewer: missing — reason: no production champion or corpus exists in this container, and the two 2700-second arms exceed the run budget. `compare` is tooling for the owner-step run, not the run itself.
+- **met** — Journal fields for the new path, and a `report` row comparing exact rank with what the 5 % screen would have ranked. — evidence: `forests/src/report.rs` (`exact_candidates_per_iteration`, `rank_comparisons`), merged in #152 and unchanged here — reviewer: met
+- **partial** — Predeclared success: Δscore per wall hour at least 1.5× control. Otherwise record the negative result in `docs/benchmarks.md` and keep the old path as the default. — evidence: `forests/src/compare.rs::tests::one_and_a_half_times_passes`, `forests/src/compare.rs::tests::just_under_one_and_a_half_times_misses`, `forests/src/compare.rs::tests::decide_boundaries` — reviewer: partial — reason: the rule is now code and legacy stays the default, but no production result, positive or negative, exists to record.
+- **met** — Send the whole cohort to one full-corpus delta call. No sample screen for graft candidates, so no screen false negatives. — evidence: `forests/src/run.rs` exact cohort path (#152) — reviewer: met
+- **partial** — Widen the cohort (`--candidates`, `--tree-roots`, magnitude variants, combinations) until that call costs about what `promote` costs today. — evidence: `docs/benchmarks.md` "Production A/B status and decision rule" — reviewer: partial — reason: the width flags exist, but the width has not been tuned against production `promote` cost.
+- **met** — Keep acceptance boring: the winner is still re-scored standalone, in the same call as its parent, before `best.json` is replaced. Delta scores rank; they do not accept. — evidence: `forests/src/run.rs` exact winner verification (#152) — reviewer: met
+- **met** — Keep `--explore-quota` semantics so the journal can still report what the old screen would have rejected. — evidence: `forests/src/journal.rs` `record_scoring` hypothetical screen fields (#152) — reviewer: met
+- **unrequested** — The `compare` subcommand (`forests/src/compare.rs`, `forests/src/main.rs`, `forests/src/lib.rs`, `forests/tests/compare_cli.rs`), its validity gates and its `invalid`/`unmeasurable` verdicts. — reviewer: unrequested — reason: makes the predeclared 1.5× decision one coded owner, and refuses arms that would break the issue's "same creature, seed and budget".
+- **unrequested** — The host recheck section in `docs/benchmarks.md`, plus the README, CHANGELOG and module-table entries for the new subcommand. — reviewer: unrequested — reason: records why the A/B did not run this time, and documents the new CLI surface as the repository's README contract requires.
+- **unrequested** — `forests/src/run.rs` test module and `fixture()` made `pub(crate)`. — reviewer: unrequested — reason: lets the compare tests reuse the real run-loop fixture instead of copying it. Both stay under `#[cfg(test)]`.
 
-No author status departs from the independent Spec verdict. The reviewer found
-no unrelated functional changes. Its permitted inputs do not independently
-establish the preserved ranking, winner/parent verification, explore-quota or
-fallback implementation, or verify reported test execution.
+The Spec reviewer also judged the zero-control case to be implemented wrongly against the literal "at least 1.5× control". The author keeps `unmeasurable`, for the reason given under Essential Design Decisions. Its note that `compare` does not check that the control uses today's defaults is answered by the whole-config check added after review: only the five width knobs, the mode and the paths may differ.
 
 ## Standards Review
 
 <!-- vibe-standards-review inputs="diff+CODING-STANDARDS.md" -->
 
-The independent reviewer checked the proposed branch diff and the requested
-repository standards path. `CODING-STANDARDS.md` is absent, so compliance with
-that named document cannot be assessed or certified. Its absence alone does
-not establish an implementation violation.
-
-- **clean** — Scope: only the benchmark record and PR summary change; no runtime, configuration, dependency or test changes.
-- **clean** — Evidence boundaries: generated-fixture correctness claims are separate from unavailable production inputs and unrun production trials.
-- **clean** — Decision reporting: production tuning, metrics and the 1.5× rule remain unmeasured or unevaluated; missing evidence is not a measured failure or zero-gain control.
-- **violation** — Review provenance: the previous summary removed the review markers and attributed missing independent review to a delegation prohibition — evidence: `docs/archive/pr-summaries/pr-summary-136.md` — reason: fixed in this diff by recording the actual separate reviews, their permitted inputs and the missing-standard limitation.
-
-The reviewer identified no other actionable documentation violation within
-these evidence limits. These findings do not independently certify source
-implementation, test execution, production performance or compliance with the
-missing standards document. Acceptance status follows the separate Spec review.
-
-## Outstanding completion findings
-
-- Required item 1: separate independent reviews, provenance markers and reviewer verdicts are recorded above; stale no-delegation claims are removed.
-- Required item 2, `docs/benchmarks.md:476`: reproduced and unresolved. The executor's completion-retry search again found no verified champion or matching corpus. No production tuning, A/B or performance measurements ran. This finding is not disputed or claimed closed by the documentation update.
-- Required item 3: the independent Spec reviewer still finds the production criteria incomplete; the issue remains open under Part of #136.
-- Unmet criterion 1: no matched production A/B or retained trial journals exist for this change; all required production metrics remain unmeasured.
-- Unmet criterion 2: the production 1.5× rule remains unevaluated. No measured negative result is claimed; legacy defaults remain documented.
-- Unmet criterion 3: production promotion cost was not measured, so no production cohort width was tuned or frozen. Generated-fixture profiles are not a substitute.
+- **violation** — The prose claim that arms differing in "anything but the ranking mode" are refused was broader than the code, which checked only three config keys (Prose about the PR's own change) — evidence: `forests/src/compare.rs:216` — reason: fixed in this diff. Every config key outside `MAY_DIFFER` is now compared, and the module doc and `docs/benchmarks.md` say exactly that; covered by `forests/src/compare.rs::tests::refuses_unlisted_config_difference_but_allows_cohort_width`.
+- **violation** — An appended journal (two runs) was read as one, which inflates improvement per wall hour (Fail loud) — evidence: `forests/src/compare.rs:130` — reason: fixed in this diff. More than one `RunHeader` or `Summary` is now `invalid` (`forests/src/compare.rs::tests::refuses_appended_journal`).
+- **violation** — The `"compare"` entry added to the README help contract cannot fail without the subcommand — evidence: `forests/tests/readme_contract.rs:24` — reason: fixed in this diff. The edit is reverted, and `forests/tests/compare_cli.rs::help_mentions_both_positionals` is the guard.
+- **violation** — The valid-pair test computed its expected verdict by calling `decide` (tautological test, enforced by review) — evidence: `forests/src/compare.rs:410` — reason: fixed in this diff. That assertion is removed, and literal `Pass` (ratio 1.5) and `Miss` (ratio 1.45) outcomes are asserted.
+- **clean** — Review-enforced rules checked: dummy and "how" tests, and "Check where you insert". Also compliant: no test-only production members, DRY (the 1.5× rule lives only in `decide`/`REQUIRED_RATIO`), Australian English, CLI exit codes matching the docs, the docs owed by the change, and config key names matching the `ForestsConfig` serialisation. The optional findings were also taken up: stderr reason text is asserted, read errors name the arm, and the README `unmeasurable` wording is fixed.
 
 ## Test Plan
 
-- Completion retry: `markdownlint-cli2 docs/benchmarks.md docs/archive/pr-summaries/pr-summary-136.md < /dev/null` passed (27 configured Markdown files); `codespell docs/benchmarks.md docs/archive/pr-summaries/pr-summary-136.md < /dev/null` and `git diff --check` passed. No code or tests changed.
-
-The following runtime results were recorded by earlier branch validation;
-this documentation retry does not independently re-run or certify them.
-
-- No tests were added, edited or removed; no demonstrated defect warranted a fix or new failing regression. Existing tests are expected green on the merged implementation. No twinned rule or matcher changed.
-- `cargo test --locked --test real_scorer -- --nocapture < /dev/null`: all 7 tests passed with `NEAT_SCORER_BIN` explicitly configured; no scorer-availability skips.
-- `cargo test --locked --lib exact < /dev/null`: all 14 selected tests passed, including diagnostic bypasses, zero-quota diagnostics, verification vetoes, older-scorer fallback and reporting compatibility.
-- `timeout 1080 ./quality.sh < /dev/null`, with the same scorer configured: passed shell contracts, codespell, Markdown lint, actionlint, cargo-deny, formatting, Clippy, 209 unit tests, integration/contract tests and rustdoc.
-- TypeScript cross-engine parity was not exercised: `NEAT_AI_TS_ROOT` is unset, so its harness returned without invoking that engine.
-- Graft lookup returned no matching nodes; `graft check` failed with `NO GRAPH`. Direct source reads supplied code evidence; no graph freshness is claimed.
+- Added: `forests/src/compare.rs` unit tests (23), covering:
+  - the ratio boundaries;
+  - concrete `Pass`/`Miss`;
+  - `unmeasurable` for a zero control and for an absent treatment figure;
+  - one refusal per rule, each changing one thing in a real legacy/exact journal pair and asserting the specific reason: seed, checksum, corpus, timeout, `scorerArgs`, an unlisted config key (`minGain`) while `topK`/`candidates` may differ, `arms`, a non-object config, swapped modes, a missing summary on either side, an appended journal, a treatment that fell back to legacy, a scorer failure and a baseline veto;
+  - read-error prefixes.
+- Added: `forests/tests/compare_cli.rs` (3 tests): `invalid` exit code, JSON and stderr reasons; read error naming the path; `--help`.
+- No existing test changed in behaviour. `forests/tests/readme_contract.rs` is byte-identical to the base.
+- Not covered through the binary: the exit-0 path for `pass`/`miss`. A valid journal pair can only be produced with a scorer, and the integration tests have none. The mapping is `AbVerdict::is_decided`, which `forests/src/compare.rs::tests::verdict_names_and_decided_flag` covers.
+- `timeout 1700 ./quality.sh < /dev/null` on head `2e43af5`: all checks passed (232 unit tests, integration/contract tests, Clippy, fmt, docs, lint). `NEAT_SCORER_BIN` is unset in this container, so `real_scorer` ran without a real scorer and TypeScript parity was not exercised.
 
 Delivery checklist:
 
-- [x] Preserve merged implementation and legacy defaults.
-- [x] Recheck production-input availability and identify the rebuilt scorer.
-- [x] Run real-scorer tests, focused exact-ranking tests and the quality gate.
-- [ ] Verify production champion/corpus checksums, counts and resolved settings.
-- [ ] Tune and freeze production cohort width, including diagnostic and verification costs.
-- [ ] Run sequential seed-1 CPU trials, 2700 seconds per arm, retaining separate journals.
-- [ ] Compare improvement per actual wall hour, acceptances, exact candidates, complete wall split and rank comparisons; separate failures, fallbacks and vetoes.
+- [x] Encode the predeclared 1.5× rule and clean-comparison checks as `compare`.
+- [x] Document the owner step ending in `compare`.
+- [ ] Production width tuning, then sequential seed-1 2700-second control and treatment trials on the training host.
+- [ ] Record the `compare` verdict and both arms' figures in `docs/benchmarks.md`.
 
-## Merge verification
+Not done: the production A/B, production width tuning, a real-scorer run, TypeScript parity and CI verification. Risk: production improvement per wall hour for exact ranking is still unknown, and the default stays legacy.
 
-Independent Spec and Standards reviews are recorded above. CI is not verified.
-No push was assigned to this pass.
-
-Not performed: production tuning, A/B and journal comparison, production-installed
-scorer identification, TypeScript parity, CI verification
-or push. Risk: issue #136 remains incomplete; wider-cohort production cost and
-improvement remain unknown.
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
