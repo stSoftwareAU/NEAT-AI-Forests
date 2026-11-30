@@ -3,9 +3,11 @@
 //! The rule lives here and nowhere else: treatment (`--ranking-mode exact`)
 //! must reach at least [`REQUIRED_RATIO`] times the control's
 //! (`--ranking-mode legacy`) improvement per wall hour. Arms that differ in
-//! anything but the ranking mode and the cohort-width knobs the protocol
-//! widens, whose control does not use today's width defaults, or that hit
-//! scorer failures or baseline vetoes, are refused rather than scored.
+//! seed, incumbent checksum, corpus identity, `arms`, or a config key outside
+//! `MAY_DIFFER` (the ranking mode, the cohort-width knobs the protocol widens
+//! and the four path keys), whose control does not use today's width
+//! defaults, or that hit scorer failures or baseline vetoes, are refused
+//! rather than scored.
 
 use crate::config::ForestsConfig;
 use crate::journal::{JournalLine, read_journal};

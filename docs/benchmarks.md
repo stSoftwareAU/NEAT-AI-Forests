@@ -319,10 +319,12 @@ neat_ai_forests compare runs/cohort-control/experiments.jsonl runs/cohort-exact/
 
 The 1.5× rule and the clean-comparison checks are applied by `compare`, so the
 decision is not worked out by hand. It prints `pass` or `miss` and exits 0, or
-prints `invalid` or `unmeasurable` and exits non-zero. It refuses any
-configuration difference other than the ranking mode and the five cohort-width
+prints `invalid` or `unmeasurable` and exits non-zero. It refuses a
+difference in any config key other than the ranking mode, the five cohort-width
 knobs (`--candidates`, `--tree-roots`, `--top-k`, `--magnitude-scales`,
-`--combo-candidates`), and it refuses a control whose five cohort-width knobs
+`--combo-candidates`) and the four path keys (`creature`, `trainingData`,
+`outputDir`, `cacheDir`), whose identity is checked through the source checksum
+and corpus identity instead. It also refuses a control whose five cohort-width knobs
 are not today's defaults (the control command above). It does not check the
 other settings against defaults, only that the two arms share them. An `invalid` verdict is not a measurement. An
 `unmeasurable` verdict (control improvement zero, negative or absent) is

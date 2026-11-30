@@ -55,7 +55,7 @@ flowchart LR
     X -- no --> M[miss, exit 0]
 ```
 
-- `forests/src/compare.rs`: `decide`, `compare_lines`, `compare_journals` and 23 unit tests. Every journal-based test starts from real `run_forests` journals (legacy and exact arms) built on the shared run-loop fixture and `baseline::fake::CohortScorer`.
+- `forests/src/compare.rs`: `decide`, `compare_lines`, `compare_journals` and 24 unit tests. Every journal-based test starts from real `run_forests` journals (legacy and exact arms) built on the shared run-loop fixture and `baseline::fake::CohortScorer`.
 - `forests/tests/compare_cli.rs`: the binary's `invalid` exit code, JSON stdout and stderr reasons, the read-error path and `--help`.
 - Provenance: #136 (Rank every graft candidate exactly on the full corpus with scorer delta mode, and retire the 5 % screen for them).
 
@@ -82,7 +82,7 @@ The Spec reviewer also judged the zero-control case to be implemented wrongly ag
 
 <!-- vibe-standards-review inputs="diff+CODING-STANDARDS.md" -->
 
-- **violation** — The prose claim that arms differing in "anything but the ranking mode" are refused was broader than the code, which checked only three config keys (Prose about the PR's own change) — evidence: `forests/src/compare.rs:216` — reason: fixed in this diff. Every config key outside `MAY_DIFFER` is now compared, and the module doc and `docs/benchmarks.md` say exactly that; covered by `forests/src/compare.rs::tests::refuses_unlisted_config_difference_but_allows_cohort_width`.
+- **violation** — The prose claim that arms differing in "anything but the ranking mode" are refused was broader than the code, which checked only three config keys (Prose about the PR's own change) — evidence: `forests/src/compare.rs:216` — reason: fixed in this diff. Every config key outside `MAY_DIFFER` is now compared, and the module doc, `README.md` and `docs/benchmarks.md` now list what is compared and name the four exempt path keys (`creature`, `trainingData`, `outputDir`, `cacheDir`); covered by `forests/src/compare.rs::tests::refuses_unlisted_config_difference_but_allows_cohort_width`.
 - **violation** — An appended journal (two runs) was read as one, which inflates improvement per wall hour (Fail loud) — evidence: `forests/src/compare.rs:130` — reason: fixed in this diff. More than one `RunHeader` or `Summary` is now `invalid` (`forests/src/compare.rs::tests::refuses_appended_journal`).
 - **violation** — The `"compare"` entry added to the README help contract cannot fail without the subcommand — evidence: `forests/tests/readme_contract.rs:24` — reason: fixed in this diff. The edit is reverted, and `forests/tests/compare_cli.rs::help_mentions_both_positionals` is the guard.
 - **violation** — The valid-pair test computed its expected verdict by calling `decide` (tautological test, enforced by review) — evidence: `forests/src/compare.rs:410` — reason: fixed in this diff. That assertion is removed, and literal `Pass` (ratio 1.5) and `Miss` (ratio 1.45) outcomes are asserted.
