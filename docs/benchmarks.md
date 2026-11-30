@@ -278,7 +278,7 @@ alone neither file learnings nor qualify a near-winner for combination carry-for
 ### Production A/B status and decision rule
 
 **Not run on production.** Production inputs remain unavailable in the
-26 November recheck below. The generated fixtures below cannot measure
+30 November recheck below. The generated fixtures below cannot measure
 production improvement per wall hour. There is no production ratio or
 production negative result to report.
 The default remains `--ranking-mode legacy`, with 64 candidates, 8 tree roots,
@@ -510,6 +510,13 @@ creature JSON over 2 MB found only cargo incremental build artefacts and npm
 registry metadata. `/data` is absent and no scorer, champion or corpus
 environment variables are set. No production trial ran; the A/B remains an
 owner step on the training host, now ending in the `compare` command above.
+
+A second search later the same day, on the same host, again found only build
+artefacts and registry metadata, and no scorer on `PATH`. That pass had about
+3900 seconds left. The two sequential 2700-second arms need 5400 seconds, so the
+A/B could not have finished even with inputs present. Width tuning against
+production `promote` cost was not attempted, because it needs the same inputs.
+No ratio, positive or negative, exists. Legacy defaults remain.
 
 ## What to do with the answer
 
