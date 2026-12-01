@@ -381,6 +381,11 @@ pub enum JournalLine {
         /// older builds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_state: Option<CacheState>,
+        /// The cache directory's resolved (absolute, symlink-free) path,
+        /// recorded by the run itself while its working directory was known
+        /// (Issue #155). `None` in journals from older builds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_dir_resolved: Option<String>,
     },
     /// Authoritative baseline (also written after each acceptance).
     Baseline(AuthoritativeBaseline),
@@ -462,6 +467,7 @@ mod tests {
                 bin_cache_present: true,
                 residual_cache_present: false,
             }),
+            cache_dir_resolved: Some("/tmp/cache".into()),
         };
         append_journal_line(&p, &header).unwrap();
         let summary = JournalLine::Summary(SummaryRecord {
@@ -496,13 +502,17 @@ mod tests {
         let lines = read_journal(&p).unwrap();
         assert_eq!(lines.len(), 1);
         let JournalLine::RunHeader {
-            cache_state, seed, ..
+            cache_state,
+            cache_dir_resolved,
+            seed,
+            ..
         } = &lines[0]
         else {
             panic!("expected a run header");
         };
         assert_eq!(*seed, 2);
         assert_eq!(*cache_state, None);
+        assert_eq!(*cache_dir_resolved, None);
     }
 
     /// Issue #39 — a rejected candidate stays visible in the journal, reason

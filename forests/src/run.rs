@@ -120,6 +120,17 @@ struct State {
 /// fleet is standardising on, so the same run reads the same way whichever tool
 /// published it. Everything the old subject also carried lives in
 /// [`forests_detail`], which belongs in the commit body.
+/// The absolute, symlink-free path of `dir` as seen from this process's
+/// working directory. Falls back to the absolute spelling when the directory
+/// cannot be canonicalised.
+fn resolve_cache_dir(dir: &Path) -> String {
+    std::fs::canonicalize(dir)
+        .or_else(|_| std::path::absolute(dir))
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .display()
+        .to_string()
+}
+
 fn forests_tag(opening: f64, score: f64) -> String {
     format!("🌳 Forests · score: {score:.6} ({:+.2e})", score - opening)
 }
@@ -407,6 +418,11 @@ pub fn run_forests(
     )
     .map_err(|e| e.to_string())?;
 
+    // `ensure_bin_cache` has created the directory, so this resolves to the
+    // real location whatever relative path or symlink named it. Recorded here
+    // because `compare` runs later, from another working directory.
+    let cache_dir_resolved = resolve_cache_dir(&cache_dir);
+
     append_journal_line(
         &journal_path,
         &JournalLine::RunHeader {
@@ -421,6 +437,7 @@ pub fn run_forests(
             config: serde_json::to_value(cfg).map_err(|e| e.to_string())?,
             arms: arms_tag.clone(),
             cache_state: Some(cache_state),
+            cache_dir_resolved: Some(cache_dir_resolved),
         },
     )?;
 

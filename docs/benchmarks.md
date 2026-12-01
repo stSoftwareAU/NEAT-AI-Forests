@@ -335,9 +335,10 @@ are not today's defaults (the control command above). It does not check the
 other settings against defaults, only that the two arms share them. It also
 refuses arms whose run headers record different cache states at start (whether
 the bin and residual caches already existed), or none (a journal from a build
-before Issue #155). It also refuses arms whose configs resolve to the same cache
-directory (`cacheDir`, falling back to `trainingData`), even when both start
-warm: each acceptance builds the new incumbent's residual cache in that
+before Issue #155). It also refuses arms whose run headers record the same
+resolved cache directory (each run records the absolute, symlink-free path of
+`cacheDir`, falling back to `trainingData`, while its own working directory is
+known), or none, even when both start warm: each acceptance builds the new incumbent's residual cache in that
 directory, so the second arm would reuse what the first built mid-run. Arms that
 start equally cold or equally warm in their own directories are accepted. An
 `invalid` verdict is not a measurement. An `unmeasurable` verdict (control improvement zero, negative or absent) is

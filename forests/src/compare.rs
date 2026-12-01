@@ -17,7 +17,7 @@ use crate::config::ForestsConfig;
 use crate::journal::{CacheState, JournalLine, read_journal};
 use crate::report::report_from_lines;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Minimum treatment/control improvement-per-wall-hour ratio to pass.
 pub const REQUIRED_RATIO: f64 = 1.5;
@@ -137,6 +137,7 @@ struct Header<'a> {
     config: &'a serde_json::Value,
     arms: &'a str,
     cache_state: Option<CacheState>,
+    cache_dir_resolved: Option<&'a str>,
 }
 
 fn header(lines: &[JournalLine]) -> Option<Header<'_>> {
@@ -148,6 +149,7 @@ fn header(lines: &[JournalLine]) -> Option<Header<'_>> {
             config,
             arms,
             cache_state,
+            cache_dir_resolved,
             ..
         } => Some(Header {
             seed: *seed,
@@ -156,6 +158,7 @@ fn header(lines: &[JournalLine]) -> Option<Header<'_>> {
             config,
             arms,
             cache_state: *cache_state,
+            cache_dir_resolved: cache_dir_resolved.as_deref(),
         }),
         _ => None,
     })
@@ -224,27 +227,6 @@ fn summarise(lines: &[JournalLine]) -> ArmSummary {
         cohort_fallbacks: r.cohort_fallbacks,
         stop_reason: r.stop_reason,
         cache_state: h.as_ref().and_then(|h| h.cache_state),
-    }
-}
-
-/// The cache directory a run header's config resolves to: `cacheDir`, falling
-/// back to `trainingData`, as [`ForestsConfig::cache_dir`] does.
-fn cache_dir_of(config: &serde_json::Value) -> Option<PathBuf> {
-    config["cacheDir"]
-        .as_str()
-        .or_else(|| config["trainingData"].as_str())
-        .map(PathBuf::from)
-}
-
-/// True when two recorded cache directories are the same directory: equal as
-/// written, or equal once both resolve on this machine.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    if a == b {
-        return true;
-    }
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
     }
 }
 
@@ -331,14 +313,27 @@ pub fn compare_lines(control: &[JournalLine], treatment: &[JournalLine]) -> AbCo
                 ));
             }
         }
-        if let (Some(c), Some(t)) = (cache_dir_of(ch.config), cache_dir_of(th.config))
-            && same_dir(&c, &t)
+        for (name, dir) in [
+            ("control", ch.cache_dir_resolved),
+            ("treatment", th.cache_dir_resolved),
+        ] {
+            if dir.is_none() {
+                reasons.push(format!(
+                    "{name} run header does not record its resolved cache directory \
+                     (journal predates Issue #155); rerun the arm with its own fresh \
+                     --cache-dir"
+                ));
+            }
+        }
+        // Each run recorded its own resolved path, so a relative `--cache-dir`
+        // used from two working directories is never mistaken for one directory.
+        if let (Some(c), Some(t)) = (ch.cache_dir_resolved, th.cache_dir_resolved)
+            && c == t
         {
             reasons.push(format!(
-                "both arms use the same cache directory {}; the second arm reuses the \
+                "both arms use the same cache directory {c}; the second arm reuses the \
                  residual caches the first built after each acceptance, so give each arm \
-                 its own fresh --cache-dir",
-                c.display()
+                 its own fresh --cache-dir"
             ));
         }
         if let (Some(c), Some(t)) = (ch.cache_state, th.cache_state)
@@ -902,18 +897,84 @@ mod tests {
         assert_one_reason(&cmp, "same cache directory");
     }
 
+    /// The same directory reached through a different path spelling is still
+    /// one directory: each run records its resolved path.
+    #[test]
+    fn arms_sharing_a_cache_dir_through_different_spellings_are_invalid() {
+        let (_w, shared, _) = run_arm_in(RankingMode::Legacy, &CohortScorer::default(), None);
+        std::fs::create_dir_all(shared.join("detour")).unwrap();
+        let respelled = shared.join("detour").join("..");
+        assert_ne!(shared, respelled);
+        let (_a, _, c) = run_arm_in(RankingMode::Legacy, &CohortScorer::default(), Some(&shared));
+        let (_b, _, t) = run_arm_in(
+            RankingMode::Exact,
+            &CohortScorer::default(),
+            Some(&respelled),
+        );
+        assert_one_reason(&compare_lines(&c, &t), "same cache directory");
+    }
+
     /// The default case of the issue: neither arm sets `--cache-dir`, both
     /// fall back to one training directory, and the pair is refused.
     #[test]
     fn refuses_arms_falling_back_to_one_training_dir() {
-        let (c, mut t) = pair();
-        let control_config = header(&c).unwrap().config.clone();
-        assert!(control_config["cacheDir"].is_null());
-        if let JournalLine::RunHeader { config, .. } = header_mut(&mut t) {
-            assert!(config["cacheDir"].is_null());
-            config["trainingData"] = control_config["trainingData"].clone();
+        let (mut c, mut t) = pair();
+        let training = header(&c).unwrap().config["trainingData"].clone();
+        for lines in [&mut c, &mut t] {
+            if let JournalLine::RunHeader {
+                config,
+                cache_dir_resolved,
+                ..
+            } = header_mut(lines)
+            {
+                assert!(config["cacheDir"].is_null());
+                config["trainingData"] = training.clone();
+                *cache_dir_resolved = Some(training.as_str().unwrap().to_string());
+            }
         }
         assert_one_reason(&compare_lines(&c, &t), "same cache directory");
+    }
+
+    /// Two runs given the same relative `--cache-dir` from different working
+    /// directories used two separate directories; equal strings in the
+    /// recorded config must not be mistaken for one directory.
+    #[test]
+    fn same_relative_cache_arg_from_different_working_dirs_is_valid() {
+        let (mut c, mut t) = pair();
+        for (lines, resolved) in [
+            (&mut c, "/tmp/control/cache"),
+            (&mut t, "/tmp/treatment/cache"),
+        ] {
+            if let JournalLine::RunHeader {
+                config,
+                cache_dir_resolved,
+                ..
+            } = header_mut(lines)
+            {
+                config["cacheDir"] = serde_json::json!("cache");
+                *cache_dir_resolved = Some(resolved.into());
+            }
+        }
+        let cmp = compare_lines(&c, &t);
+        assert!(cache_reasons(&cmp).is_empty(), "{:?}", cmp.reasons);
+    }
+
+    #[test]
+    fn refuses_an_unrecorded_cache_dir() {
+        let (c, mut t) = pair();
+        let saved = if let JournalLine::RunHeader {
+            cache_dir_resolved, ..
+        } = header_mut(&mut t)
+        {
+            cache_dir_resolved.take()
+        } else {
+            None
+        };
+        assert!(saved.is_some());
+        assert_one_reason(
+            &compare_lines(&c, &t),
+            "does not record its resolved cache directory",
+        );
     }
 
     /// Each arm warmed in its own directory is symmetric and carries no cache
