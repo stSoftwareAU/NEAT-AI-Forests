@@ -14,6 +14,13 @@ inside its 2700 s budget, and had its `improvementPerWallHour` inflated.
   `ForestsConfig::cache_dir` does). It prints each arm's `cacheState` beside
   the A/B figures.
 
+- **Release pins:** the automatic family-pin move on this branch took
+  `neat-core` from v0.25.2 to v0.27.2 and `neat-ai-rebase` from v0.1.14 to
+  v0.1.15. That trips the breaking-bump gate, so `neat-core.expected-version`
+  moves to 0.27.2 in this PR. Forests needed no source change: clippy with
+  `-D warnings` and the full workspace test suite pass against the pinned
+  releases.
+
 Closes #155.
 
 ## Spec
@@ -118,6 +125,13 @@ sequenceDiagram
   `both_arms_sharing_a_prewarmed_cache_dir_is_invalid` and
   `refuses_arms_falling_back_to_one_training_dir` both failed with no
   reasons. With the check restored, all 29 `compare` tests pass.
+- Baseline bump: `scripts/check-neat-core-version.sh` failed with "0.27.2
+  exceeds handled baseline 0.25.2", which also failed the
+  `scripts/test-check-neat-core-version.sh` case "the repository's own state
+  passes the gate". With the baseline at 0.27.2 the gate prints OK and that
+  script passes 20 of 20. `cargo clippy --workspace --all-targets
+  --all-features --locked -- -D warnings` is clean and
+  `cargo test --workspace --all-features --locked` passes 277 tests.
 - `./quality.sh < /dev/null` ran on the final code commit and passed ("All
   quality checks passed!"). That covers fmt, clippy, all unit, integration
   and doc tests (the new tests included), docs and markdown lint.

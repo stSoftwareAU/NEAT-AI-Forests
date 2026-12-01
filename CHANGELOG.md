@@ -194,6 +194,10 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   the first built. The run header records whether the bin and residual caches
   existed at start, and `compare` refuses arms whose cache states differ or
   are unrecorded, or whose configs resolve to the same cache directory.
+- **Acknowledges neat-core 0.26.0 through 0.27.2.** The automatic pin move
+  took `neat-core` to v0.27.2 (with `neat-ai-rebase` v0.1.15). Forests builds
+  and passes its tests unchanged, so `neat-core.expected-version` moves to
+  0.27.2.
 
 ### Added
 

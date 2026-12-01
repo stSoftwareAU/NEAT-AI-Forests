@@ -109,4 +109,12 @@
 # needed. Verified against the pinned v0.25.2 with
 # `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 # and `cargo test --workspace --all-features --locked`, which both pass.
-0.25.2
+#
+# 0.25.2 -> 0.27.2 (PR #157): the automatic release-pin move took
+# `forests/Cargo.toml` and `Cargo.lock` to neat-core v0.27.2 (with Rebase
+# v0.1.15), which trips this gate on the 0.26 and 0.27 minors. Forests builds
+# and passes its tests against that release unchanged, so no source change is
+# needed. Verified against the pinned v0.27.2 with
+# `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+# and `cargo test --workspace --all-features --locked`, which both pass.
+0.27.2
