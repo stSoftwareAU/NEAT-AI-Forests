@@ -193,7 +193,7 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   arm its own fresh `--cache-dir`, so the second arm no longer reuses caches
   the first built. The run header records whether the bin and residual caches
   existed at start, and `compare` refuses arms whose cache states differ or
-  are unrecorded.
+  are unrecorded, or whose configs resolve to the same cache directory.
 
 ### Added
 

@@ -9,7 +9,10 @@ inside its 2700 s budget, and had its `improvementPerWallHour` inflated.
 - **Journal:** the run header records `cache_state`, i.e. whether the bin cache
   and the incumbent's residual cache existed when the run started.
 - **`compare`:** returns `invalid` when the two arms' cache states differ or
-  are not recorded, and prints each arm's `cacheState` beside the A/B figures.
+  are not recorded, or when both arms' configs resolve to the same cache
+  directory (`cacheDir`, falling back to `trainingData`, as
+  `ForestsConfig::cache_dir` does). It prints each arm's `cacheState` beside
+  the A/B figures.
 
 Closes #155.
 
@@ -27,9 +30,19 @@ Closes #155.
 
 ### Essential Design Decisions
 
-- `compare` refuses an asymmetric pair, not a warm one: both cold or both warm
-  is accepted, because the bias comes from asymmetric setup cost. The protocol
-  still asks for fresh, empty cache directories.
+- `compare` refuses two kinds of pair. The first is an asymmetric start, where
+  the cache states differ. The second is a shared cache directory, even when
+  both arms start warm. Each acceptance runs `ensure_residual_cache` for the
+  new incumbent (`forests/src/run.rs`), and those files stay in the directory.
+  A second arm in the same directory therefore reuses residual caches the
+  first built mid-run, which equal start states cannot show. Arms that start
+  equally cold or equally warm in their own directories are accepted. The
+  protocol still asks for fresh, empty cache directories.
+- "Same directory" means the recorded paths are equal as written, or equal
+  after both are canonicalised on the machine running `compare`. A relative
+  path recorded from a different working directory than `compare`'s can
+  resolve wrongly there. The run header does not record the working directory,
+  so `compare` cannot correct for that.
 - The state is "the file existed at start", measured before `ensure_bin_cache`
   runs. A stale file that is present still counts as warm even though it gets
   rebuilt, so a rare asymmetric-stale pair is refused rather than passed.
@@ -63,7 +76,7 @@ sequenceDiagram
     Note over C,T: now: --cache-dir per arm, cache_state in run header
     C->>K: cache_state cold/cold
     T->>K: cache_state cold/cold
-    K-->>K: differing or missing cache_state → invalid
+    K-->>K: differing or missing cache_state, or one shared cache dir → invalid
 ```
 
 - `forests/src/compare.rs::treatment_reusing_the_control_cache_dir_is_invalid`
@@ -71,15 +84,24 @@ sequenceDiagram
   treatment runs against the control's cache directory, records warm/warm
   against the control's cold/cold, and `compare` returns `invalid` with
   "cache state differs".
+- `forests/src/compare.rs::both_arms_sharing_a_prewarmed_cache_dir_is_invalid`
+  runs both arms against one pre-warmed directory. Both record warm/warm, and
+  `compare` returns `invalid` with exactly one reason, "same cache directory".
 
 ## Test Plan
 
 - Added `forests/src/compare.rs::treatment_reusing_the_control_cache_dir_is_invalid`:
   the shared cache directory gives `Invalid`, with both arms' cache state
   asserted as literal values.
-- Added `forests/src/compare.rs::both_arms_warm_is_not_a_cache_reason`: the
-  allowed case. Two arms against an equally pre-warmed directory give no
-  cache reason.
+- Added `forests/src/compare.rs::both_arms_sharing_a_prewarmed_cache_dir_is_invalid`:
+  two arms share one pre-warmed directory. Both are asserted warm/warm, and
+  the pair is `Invalid` with the single reason "same cache directory".
+- Added `forests/src/compare.rs::refuses_arms_falling_back_to_one_training_dir`:
+  the issue's default case. Neither arm sets `cacheDir`, both name one
+  `trainingData`, and the pair gives the single reason "same cache directory".
+- Added `forests/src/compare.rs::both_arms_warm_in_their_own_dirs_is_not_a_cache_reason`:
+  the allowed case. Each arm runs against its own separately pre-warmed
+  directory, both are asserted warm/warm, and no cache reason is given.
 - Added `forests/src/compare.rs::refuses_an_unrecorded_cache_state`: removing
   the treatment's `cache_state` gives exactly one reason, "does not record its
   cache state". Restoring it clears the reason.
@@ -91,11 +113,14 @@ sequenceDiagram
   to `run_arm_in(..., None)` and still gives each arm its own temp directory,
   so they still reach their own refusals.
 - Red before green: on the base branch these tests cannot compile, because
-  `CacheState` and `cache_state` do not exist there. I did not observe a
-  runtime failure against base code.
+  `CacheState` and `cache_state` do not exist there. For the shared-directory
+  guard, I disabled the check and ran the tests.
+  `both_arms_sharing_a_prewarmed_cache_dir_is_invalid` and
+  `refuses_arms_falling_back_to_one_training_dir` both failed with no
+  reasons. With the check restored, all 29 `compare` tests pass.
 - `./quality.sh < /dev/null` ran on the final code commit and passed ("All
   quality checks passed!"). That covers fmt, clippy, all unit, integration
-  and doc tests (the four new tests included), docs and markdown lint.
+  and doc tests (the new tests included), docs and markdown lint.
 - Not done: no production A/B was run (inputs unavailable, see #136). No
   Spec or Standards reviewer was dispatched, because the issue states no
   acceptance-criteria list.
