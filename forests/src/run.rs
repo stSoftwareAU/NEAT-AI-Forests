@@ -32,7 +32,7 @@ use crate::enhancements::EnhancementLog;
 use crate::histogram::{HistogramSet, search_stumps};
 use crate::incumbent::{Incumbent, load_incumbent, now_unix};
 use crate::journal::{
-    CandidateRecord, ExperimentRecord, JournalLine, SummaryRecord, append_journal_line,
+    CacheState, CandidateRecord, ExperimentRecord, JournalLine, SummaryRecord, append_journal_line,
 };
 use crate::log;
 use crate::meta::{CreatureMeta, Tag};
@@ -120,6 +120,17 @@ struct State {
 /// fleet is standardising on, so the same run reads the same way whichever tool
 /// published it. Everything the old subject also carried lives in
 /// [`forests_detail`], which belongs in the commit body.
+/// The absolute, symlink-free path of `dir` as seen from this process's
+/// working directory. Falls back to the absolute spelling when the directory
+/// cannot be canonicalised.
+fn resolve_cache_dir(dir: &Path) -> String {
+    std::fs::canonicalize(dir)
+        .or_else(|_| std::path::absolute(dir))
+        .unwrap_or_else(|_| dir.to_path_buf())
+        .display()
+        .to_string()
+}
+
 fn forests_tag(opening: f64, score: f64) -> String {
     format!("🌳 Forests · score: {score:.6} ({:+.2e})", score - opening)
 }
@@ -373,6 +384,25 @@ pub fn run_forests(
     let mut rng = StdRng::seed_from_u64(seed);
 
     let cache_dir = cfg.cache_dir();
+    // Recorded before any cache is built so the A/B comparison can refuse arms
+    // that did not start from the same cache state (Issue #155).
+    let cache_state = CacheState {
+        bin_cache_present: crate::bins::cache_path(&cache_dir).exists(),
+        residual_cache_present: crate::residuals::cache_path(&cache_dir, &incumbent).exists(),
+    };
+    log::info(&format!(
+        "cache state at start: bin cache {}, residual cache {}",
+        if cache_state.bin_cache_present {
+            "warm"
+        } else {
+            "cold"
+        },
+        if cache_state.residual_cache_present {
+            "warm"
+        } else {
+            "cold"
+        },
+    ));
     let bin_opts = BinBuildOptions {
         bins: cfg.bins,
         sample_records: cfg.bin_sample_records,
@@ -388,6 +418,11 @@ pub fn run_forests(
     )
     .map_err(|e| e.to_string())?;
 
+    // `ensure_bin_cache` has created the directory, so this resolves to the
+    // real location whatever relative path or symlink named it. Recorded here
+    // because `compare` runs later, from another working directory.
+    let cache_dir_resolved = resolve_cache_dir(&cache_dir);
+
     append_journal_line(
         &journal_path,
         &JournalLine::RunHeader {
@@ -401,6 +436,8 @@ pub fn run_forests(
             bin_cache: format!("{}:{}", bins.meta.corpus_identity, bins.meta.requested_bins),
             config: serde_json::to_value(cfg).map_err(|e| e.to_string())?,
             arms: arms_tag.clone(),
+            cache_state: Some(cache_state),
+            cache_dir_resolved: Some(cache_dir_resolved),
         },
     )?;
 

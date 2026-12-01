@@ -6,11 +6,15 @@
 //! seed, incumbent checksum, corpus identity, `arms`, or a config key outside
 //! `MAY_DIFFER` (the ranking mode, the cohort-width knobs the protocol widens
 //! and the four path keys), whose control does not use today's width
-//! defaults, or that hit scorer failures or baseline vetoes, are refused
-//! rather than scored.
+//! defaults, that hit scorer failures or baseline vetoes, or whose run headers
+//! record differing cache states (or none, Issue #155), or that resolve to the
+//! same cache directory, are refused rather than scored. A warm cache skips the
+//! cold build a wall budget would otherwise pay, and residual caches built after
+//! each acceptance stay in the directory, so arms sharing a cache directory are
+//! not comparable even when both start warm.
 
 use crate::config::ForestsConfig;
-use crate::journal::{JournalLine, read_journal};
+use crate::journal::{CacheState, JournalLine, read_journal};
 use crate::report::report_from_lines;
 use serde::Serialize;
 use std::path::Path;
@@ -103,6 +107,9 @@ pub struct ArmSummary {
     pub cohort_fallbacks: u64,
     /// Stop reason.
     pub stop_reason: Option<String>,
+    /// Cache state at run start, from the run header; recorded alongside the
+    /// A/B figures (Issue #155).
+    pub cache_state: Option<CacheState>,
 }
 
 /// The A/B verdict with its evidence.
@@ -129,6 +136,8 @@ struct Header<'a> {
     corpus: &'a str,
     config: &'a serde_json::Value,
     arms: &'a str,
+    cache_state: Option<CacheState>,
+    cache_dir_resolved: Option<&'a str>,
 }
 
 fn header(lines: &[JournalLine]) -> Option<Header<'_>> {
@@ -139,6 +148,8 @@ fn header(lines: &[JournalLine]) -> Option<Header<'_>> {
             corpus_identity,
             config,
             arms,
+            cache_state,
+            cache_dir_resolved,
             ..
         } => Some(Header {
             seed: *seed,
@@ -146,6 +157,8 @@ fn header(lines: &[JournalLine]) -> Option<Header<'_>> {
             corpus: corpus_identity,
             config,
             arms,
+            cache_state: *cache_state,
+            cache_dir_resolved: cache_dir_resolved.as_deref(),
         }),
         _ => None,
     })
@@ -213,6 +226,7 @@ fn summarise(lines: &[JournalLine]) -> ArmSummary {
         baseline_vetoes: r.baseline_vetoes,
         cohort_fallbacks: r.cohort_fallbacks,
         stop_reason: r.stop_reason,
+        cache_state: h.as_ref().and_then(|h| h.cache_state),
     }
 }
 
@@ -289,6 +303,54 @@ pub fn compare_lines(control: &[JournalLine], treatment: &[JournalLine]) -> AbCo
             reasons.push(format!(
                 "arms differ: control {:?} vs treatment {:?}",
                 ch.arms, th.arms
+            ));
+        }
+        for (name, state) in [("control", ch.cache_state), ("treatment", th.cache_state)] {
+            if state.is_none() {
+                reasons.push(format!(
+                    "{name} run header does not record its cache state (journal predates \
+                     Issue #155); rerun the arm with its own fresh --cache-dir"
+                ));
+            }
+        }
+        for (name, dir) in [
+            ("control", ch.cache_dir_resolved),
+            ("treatment", th.cache_dir_resolved),
+        ] {
+            if dir.is_none() {
+                reasons.push(format!(
+                    "{name} run header does not record its resolved cache directory \
+                     (journal predates Issue #155); rerun the arm with its own fresh \
+                     --cache-dir"
+                ));
+            }
+        }
+        // Each run recorded its own resolved path, so a relative `--cache-dir`
+        // used from two working directories is never mistaken for one directory.
+        if let (Some(c), Some(t)) = (ch.cache_dir_resolved, th.cache_dir_resolved)
+            && c == t
+        {
+            reasons.push(format!(
+                "both arms use the same cache directory {c}; the second arm reuses the \
+                 residual caches the first built after each acceptance, so give each arm \
+                 its own fresh --cache-dir"
+            ));
+        }
+        if let (Some(c), Some(t)) = (ch.cache_state, th.cache_state)
+            && c != t
+        {
+            let show = |s: CacheState| {
+                let word = |warm: bool| if warm { "warm" } else { "cold" };
+                format!(
+                    "bin cache {}, residual cache {}",
+                    word(s.bin_cache_present),
+                    word(s.residual_cache_present)
+                )
+            };
+            reasons.push(format!(
+                "cache state differs: control {} vs treatment {}; give each arm its own fresh --cache-dir",
+                show(c),
+                show(t)
             ));
         }
     }
@@ -439,7 +501,19 @@ mod tests {
     }
 
     fn run_arm(mode: RankingMode, scorer: &CohortScorer) -> (tempfile::TempDir, Vec<JournalLine>) {
+        let (tmp, _cache_dir, lines) = run_arm_in(mode, scorer, None);
+        (tmp, lines)
+    }
+
+    /// Run one arm, optionally against an existing cache directory. Returns the
+    /// cache directory the run used.
+    fn run_arm_in(
+        mode: RankingMode,
+        scorer: &CohortScorer,
+        cache_dir: Option<&Path>,
+    ) -> (tempfile::TempDir, std::path::PathBuf, Vec<JournalLine>) {
         let (tmp, mut cfg) = fixture();
+        cfg.cache_dir = cache_dir.map(Path::to_path_buf);
         cfg.ranking_mode = mode;
         cfg.max_iterations = Some(2);
         if mode == RankingMode::Legacy {
@@ -453,7 +527,7 @@ mod tests {
         }
         run_forests(&cfg, scorer, &CancelToken::new()).unwrap();
         let lines = read_journal(&cfg.output_dir.join("experiments.jsonl")).unwrap();
-        (tmp, lines)
+        (tmp, cfg.cache_dir(), lines)
     }
 
     fn pair() -> (Vec<JournalLine>, Vec<JournalLine>) {
@@ -764,5 +838,188 @@ mod tests {
         let mut doubled = c.clone();
         doubled.extend(c);
         assert_one_reason(&compare_lines(&doubled, &t), "fresh output directory");
+    }
+
+    fn cache_reasons(cmp: &AbComparison) -> Vec<&String> {
+        cmp.reasons.iter().filter(|r| r.contains("cache")).collect()
+    }
+
+    #[test]
+    fn treatment_reusing_the_control_cache_dir_is_invalid() {
+        let (_a, control_cache, c) =
+            run_arm_in(RankingMode::Legacy, &CohortScorer::default(), None);
+        let (_b, _, t) = run_arm_in(
+            RankingMode::Exact,
+            &CohortScorer::default(),
+            Some(&control_cache),
+        );
+        let cmp = compare_lines(&c, &t);
+        assert_eq!(cmp.verdict, AbVerdict::Invalid, "{:?}", cmp.reasons);
+        assert!(
+            cmp.reasons
+                .iter()
+                .any(|r| r.contains("cache state differs")),
+            "{:?}",
+            cmp.reasons
+        );
+        assert_eq!(
+            cmp.control.cache_state,
+            Some(CacheState {
+                bin_cache_present: false,
+                residual_cache_present: false
+            })
+        );
+        assert_eq!(
+            cmp.treatment.cache_state,
+            Some(CacheState {
+                bin_cache_present: true,
+                residual_cache_present: true
+            })
+        );
+    }
+
+    /// Two arms that start equally warm but share one cache directory are still
+    /// refused: the second reuses residual caches the first built after its
+    /// acceptances.
+    #[test]
+    fn both_arms_sharing_a_prewarmed_cache_dir_is_invalid() {
+        // Warm a shared cache directory with a throwaway run first.
+        let (_w, shared, _) = run_arm_in(RankingMode::Legacy, &CohortScorer::default(), None);
+        let (_a, _, c) = run_arm_in(RankingMode::Legacy, &CohortScorer::default(), Some(&shared));
+        let (_b, _, t) = run_arm_in(RankingMode::Exact, &CohortScorer::default(), Some(&shared));
+        let cmp = compare_lines(&c, &t);
+        let warm = Some(CacheState {
+            bin_cache_present: true,
+            residual_cache_present: true,
+        });
+        assert_eq!(cmp.control.cache_state, warm);
+        assert_eq!(cmp.treatment.cache_state, warm);
+        assert_one_reason(&cmp, "same cache directory");
+    }
+
+    /// The same directory reached through a different path spelling is still
+    /// one directory: each run records its resolved path.
+    #[test]
+    fn arms_sharing_a_cache_dir_through_different_spellings_are_invalid() {
+        let (_w, shared, _) = run_arm_in(RankingMode::Legacy, &CohortScorer::default(), None);
+        std::fs::create_dir_all(shared.join("detour")).unwrap();
+        let respelled = shared.join("detour").join("..");
+        assert_ne!(shared, respelled);
+        let (_a, _, c) = run_arm_in(RankingMode::Legacy, &CohortScorer::default(), Some(&shared));
+        let (_b, _, t) = run_arm_in(
+            RankingMode::Exact,
+            &CohortScorer::default(),
+            Some(&respelled),
+        );
+        assert_one_reason(&compare_lines(&c, &t), "same cache directory");
+    }
+
+    /// The default case of the issue: neither arm sets `--cache-dir`, both
+    /// fall back to one training directory, and the pair is refused.
+    #[test]
+    fn refuses_arms_falling_back_to_one_training_dir() {
+        let (mut c, mut t) = pair();
+        let training = header(&c).unwrap().config["trainingData"].clone();
+        for lines in [&mut c, &mut t] {
+            if let JournalLine::RunHeader {
+                config,
+                cache_dir_resolved,
+                ..
+            } = header_mut(lines)
+            {
+                assert!(config["cacheDir"].is_null());
+                config["trainingData"] = training.clone();
+                *cache_dir_resolved = Some(training.as_str().unwrap().to_string());
+            }
+        }
+        assert_one_reason(&compare_lines(&c, &t), "same cache directory");
+    }
+
+    /// Two runs given the same relative `--cache-dir` from different working
+    /// directories used two separate directories; equal strings in the
+    /// recorded config must not be mistaken for one directory.
+    #[test]
+    fn same_relative_cache_arg_from_different_working_dirs_is_valid() {
+        let (mut c, mut t) = pair();
+        for (lines, resolved) in [
+            (&mut c, "/tmp/control/cache"),
+            (&mut t, "/tmp/treatment/cache"),
+        ] {
+            if let JournalLine::RunHeader {
+                config,
+                cache_dir_resolved,
+                ..
+            } = header_mut(lines)
+            {
+                config["cacheDir"] = serde_json::json!("cache");
+                *cache_dir_resolved = Some(resolved.into());
+            }
+        }
+        let cmp = compare_lines(&c, &t);
+        assert!(cache_reasons(&cmp).is_empty(), "{:?}", cmp.reasons);
+    }
+
+    #[test]
+    fn refuses_an_unrecorded_cache_dir() {
+        let (c, mut t) = pair();
+        let saved = if let JournalLine::RunHeader {
+            cache_dir_resolved, ..
+        } = header_mut(&mut t)
+        {
+            cache_dir_resolved.take()
+        } else {
+            None
+        };
+        assert!(saved.is_some());
+        assert_one_reason(
+            &compare_lines(&c, &t),
+            "does not record its resolved cache directory",
+        );
+    }
+
+    /// Each arm warmed in its own directory is symmetric and carries no cache
+    /// reason.
+    #[test]
+    fn both_arms_warm_in_their_own_dirs_is_not_a_cache_reason() {
+        let (_w1, control_cache, _) =
+            run_arm_in(RankingMode::Legacy, &CohortScorer::default(), None);
+        let (_w2, treatment_cache, _) =
+            run_arm_in(RankingMode::Legacy, &CohortScorer::default(), None);
+        assert_ne!(control_cache, treatment_cache);
+        let (_a, _, c) = run_arm_in(
+            RankingMode::Legacy,
+            &CohortScorer::default(),
+            Some(&control_cache),
+        );
+        let (_b, _, t) = run_arm_in(
+            RankingMode::Exact,
+            &CohortScorer::default(),
+            Some(&treatment_cache),
+        );
+        let cmp = compare_lines(&c, &t);
+        let warm = Some(CacheState {
+            bin_cache_present: true,
+            residual_cache_present: true,
+        });
+        assert_eq!(cmp.control.cache_state, warm);
+        assert_eq!(cmp.treatment.cache_state, warm);
+        assert!(cache_reasons(&cmp).is_empty(), "{:?}", cmp.reasons);
+    }
+
+    #[test]
+    fn refuses_an_unrecorded_cache_state() {
+        let (c, mut t) = pair();
+        assert!(cache_reasons(&compare_lines(&c, &t)).is_empty());
+        let saved = if let JournalLine::RunHeader { cache_state, .. } = header_mut(&mut t) {
+            cache_state.take()
+        } else {
+            None
+        };
+        assert!(saved.is_some());
+        assert_one_reason(&compare_lines(&c, &t), "does not record its cache state");
+        if let JournalLine::RunHeader { cache_state, .. } = header_mut(&mut t) {
+            *cache_state = saved;
+        }
+        assert!(cache_reasons(&compare_lines(&c, &t)).is_empty());
     }
 }

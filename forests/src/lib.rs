@@ -78,7 +78,7 @@ pub use histogram::{
     search_stumps,
 };
 pub use incumbent::{Incumbent, IncumbentError, load_incumbent};
-pub use journal::{JournalLine, append_journal_line, read_journal};
+pub use journal::{CacheState, JournalLine, append_journal_line, read_journal};
 pub use patch::{Condition, Node, Patch, Provenance, Term};
 pub use promote::{PromoteConfig, PromotionOutcome, ScreenOutcome, screen_and_promote};
 pub use report::{JournalReport, report_from_journal};

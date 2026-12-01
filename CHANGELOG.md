@@ -189,6 +189,16 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   and `residuals.rs` read `neurons` directly. Those reads now go through the
   `()` accessors; `neat-core.expected-version` acknowledges 0.13.0.
 
+- **A/B cache bias (Issue #155).** The production A/B protocol now gives each
+  arm its own fresh `--cache-dir`, so the second arm no longer reuses caches
+  the first built. The run header records whether the bin and residual caches
+  existed at start, and `compare` refuses arms whose cache states differ or
+  are unrecorded, or whose configs resolve to the same cache directory.
+- **Acknowledges neat-core 0.26.0 through 0.27.2.** The automatic pin move
+  took `neat-core` to v0.27.2 (with `neat-ai-rebase` v0.1.15). Forests builds
+  and passes its tests unchanged, so `neat-core.expected-version` moves to
+  0.27.2.
+
 ### Added
 
 - **`--enhancements`: file every accepted patch as a Rebase bundle beside

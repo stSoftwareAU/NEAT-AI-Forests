@@ -684,6 +684,8 @@ mod tests {
                 bin_cache: "c:256".into(),
                 config: serde_json::json!({}),
                 arms: "refine-leaves=8:drawn,refit-every=0:set".into(),
+                cache_state: None,
+                cache_dir_resolved: None,
             },
             JournalLine::Baseline(baseline.clone()),
             JournalLine::Experiment(Box::new(exp)),
