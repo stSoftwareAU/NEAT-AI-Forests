@@ -337,6 +337,18 @@ pub struct SummaryRecord {
     pub final_checksum: String,
 }
 
+/// Whether each cache file already existed when a run started (Issue #155).
+///
+/// A cache present at start is reused when still compatible, so a run that
+/// finds them warm skips the cold build its wall budget would otherwise pay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheState {
+    /// `<cache-dir>/forests-bins.cache` existed at start.
+    pub bin_cache_present: bool,
+    /// The incumbent's `forests-residuals-<checksum>.cache` existed at start.
+    pub residual_cache_present: bool,
+}
+
 /// Journal line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "record", rename_all = "camelCase")]
@@ -365,6 +377,10 @@ pub enum JournalLine {
         /// `forests-arms` tag value. Empty in journals from older builds.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         arms: String,
+        /// Cache state at run start (Issue #155). `None` in journals from
+        /// older builds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_state: Option<CacheState>,
     },
     /// Authoritative baseline (also written after each acceptance).
     Baseline(AuthoritativeBaseline),
@@ -442,6 +458,10 @@ mod tests {
             bin_cache: "def:256".into(),
             config: serde_json::json!({"a": 1}),
             arms: "refine-leaves=8:drawn".into(),
+            cache_state: Some(CacheState {
+                bin_cache_present: true,
+                residual_cache_present: false,
+            }),
         };
         append_journal_line(&p, &header).unwrap();
         let summary = JournalLine::Summary(SummaryRecord {
@@ -463,6 +483,26 @@ mod tests {
             .write_all(b"{\"record\":\"exp")
             .unwrap();
         assert!(read_journal(&p).unwrap_err().contains("journal line 3"));
+    }
+
+    /// Issue #155 — a run header written before the cache state was recorded
+    /// still reads, with no cache state.
+    #[test]
+    fn old_run_header_without_cache_state_still_reads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("experiments.jsonl");
+        let line = r#"{"record":"runHeader","timestamp_unix":1,"seed":2,"seed_source":"supplied","version":"x","source_creature":"c.json","incumbent_checksum":"abc","corpus_identity":"def","bin_cache":"def:256","config":{"a":1},"arms":"refine-leaves=8:drawn"}"#;
+        std::fs::write(&p, format!("{line}\n")).unwrap();
+        let lines = read_journal(&p).unwrap();
+        assert_eq!(lines.len(), 1);
+        let JournalLine::RunHeader {
+            cache_state, seed, ..
+        } = &lines[0]
+        else {
+            panic!("expected a run header");
+        };
+        assert_eq!(*seed, 2);
+        assert_eq!(*cache_state, None);
     }
 
     /// Issue #39 — a rejected candidate stays visible in the journal, reason

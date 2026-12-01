@@ -189,6 +189,12 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   and `residuals.rs` read `neurons` directly. Those reads now go through the
   `()` accessors; `neat-core.expected-version` acknowledges 0.13.0.
 
+- **A/B cache bias (Issue #155).** The production A/B protocol now gives each
+  arm its own fresh `--cache-dir`, so the second arm no longer reuses caches
+  the first built. The run header records whether the bin and residual caches
+  existed at start, and `compare` refuses arms whose cache states differ or
+  are unrecorded.
+
 ### Added
 
 - **`--enhancements`: file every accepted patch as a Rebase bundle beside

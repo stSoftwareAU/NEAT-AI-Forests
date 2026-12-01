@@ -32,7 +32,7 @@ use crate::enhancements::EnhancementLog;
 use crate::histogram::{HistogramSet, search_stumps};
 use crate::incumbent::{Incumbent, load_incumbent, now_unix};
 use crate::journal::{
-    CandidateRecord, ExperimentRecord, JournalLine, SummaryRecord, append_journal_line,
+    CacheState, CandidateRecord, ExperimentRecord, JournalLine, SummaryRecord, append_journal_line,
 };
 use crate::log;
 use crate::meta::{CreatureMeta, Tag};
@@ -373,6 +373,25 @@ pub fn run_forests(
     let mut rng = StdRng::seed_from_u64(seed);
 
     let cache_dir = cfg.cache_dir();
+    // Recorded before any cache is built so the A/B comparison can refuse arms
+    // that did not start from the same cache state (Issue #155).
+    let cache_state = CacheState {
+        bin_cache_present: crate::bins::cache_path(&cache_dir).exists(),
+        residual_cache_present: crate::residuals::cache_path(&cache_dir, &incumbent).exists(),
+    };
+    log::info(&format!(
+        "cache state at start: bin cache {}, residual cache {}",
+        if cache_state.bin_cache_present {
+            "warm"
+        } else {
+            "cold"
+        },
+        if cache_state.residual_cache_present {
+            "warm"
+        } else {
+            "cold"
+        },
+    ));
     let bin_opts = BinBuildOptions {
         bins: cfg.bins,
         sample_records: cfg.bin_sample_records,
@@ -401,6 +420,7 @@ pub fn run_forests(
             bin_cache: format!("{}:{}", bins.meta.corpus_identity, bins.meta.requested_bins),
             config: serde_json::to_value(cfg).map_err(|e| e.to_string())?,
             arms: arms_tag.clone(),
+            cache_state: Some(cache_state),
         },
     )?;
 

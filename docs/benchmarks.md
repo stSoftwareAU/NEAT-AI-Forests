@@ -291,6 +291,10 @@ A measured miss is recorded here with its production numbers and retains the
 legacy default. Missing production data also retains that default.
 
 Use fresh output directories; do not append another run to an earlier journal.
+Give each arm its own fresh, empty `--cache-dir` too. The cache directory
+defaults to the training directory, so a shared one lets the second arm reuse
+the bin and residual caches the first built and skip the cold build inside its
+budget, which biases the comparison towards it.
 Run both arms from the identical source creature and corpus, at seed 1 and the
 same 2700-second budget; pin the candidate families and CPU backend identically.
 Before either trial, measure legacy promotion cost on the verified production
@@ -306,10 +310,12 @@ COMMON=("$C" "$D" --scorer "$SCORER" --scorer-arg=--gpu=off
 
 # Control: current legacy defaults, made explicit.
 neat_ai_forests "${COMMON[@]}" --ranking-mode legacy --output-dir runs/cohort-control \
+  --cache-dir runs/cohort-control-cache \
   --candidates 64 --tree-roots 8 --top-k 16 --magnitude-scales 1.0,0.5,0.25 --combo-candidates 4
 
 # Illustrative treatment: replace with the frozen production-tuned settings.
 neat_ai_forests "${COMMON[@]}" --ranking-mode exact --output-dir runs/cohort-exact \
+  --cache-dir runs/cohort-exact-cache \
   --candidates 256 --tree-roots 32 --top-k 64 \
   --magnitude-scales 1.0,0.875,0.75,0.5,0.25,0.125 --combo-candidates 16
 
@@ -326,14 +332,18 @@ knobs (`--candidates`, `--tree-roots`, `--top-k`, `--magnitude-scales`,
 `outputDir`, `cacheDir`), whose identity is checked through the source checksum
 and corpus identity instead. It also refuses a control whose five cohort-width knobs
 are not today's defaults (the control command above). It does not check the
-other settings against defaults, only that the two arms share them. An `invalid` verdict is not a measurement. An
-`unmeasurable` verdict (control improvement zero, negative or absent) is
+other settings against defaults, only that the two arms share them. It also
+refuses arms whose run headers record different cache states at start (whether
+the bin and residual caches already existed), or none (a journal from a build
+before Issue #155); both cold or both warm is accepted. An `invalid` verdict is
+not a measurement. An `unmeasurable` verdict (control improvement zero, negative or absent) is
 recorded here with both arms' numbers rather than as a ratio. Either leaves the
 legacy default in place.
 
 Keep the source/corpus identities and resolved family settings from the journals.
 Report `improvementPerWallHour`, acceptances and `exactCandidatesPerIteration`
-for both arms. `rankComparisons` lists each exact candidate's exact rank beside
+for both arms, with each arm's `cacheState` from `compare`'s output.
+`rankComparisons` lists each exact candidate's exact rank beside
 its hypothetical screen rank and promotion/bypass decisions. Diagnostic FP/FN
 counts are separate from ordinary verified screen counts.
 
