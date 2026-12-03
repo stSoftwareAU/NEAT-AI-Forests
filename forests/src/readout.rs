@@ -10,6 +10,14 @@
 //! the `IF` with the same weight on both branches), which moves the `IF`
 //! output by the same amount whichever branch fires.
 //!
+//! Issue #161 adds two steps on the `IF`'s live branch (see the `live` child
+//! module). Where the `IF` feeds only the chain and its condition has the same
+//! sign on every cached row, only one of its branches ever fires, so the
+//! synapses on that branch (other than equal pairs, which stay equal) take a
+//! one-sided step, and a `MINIMUM`/`MAXIMUM` clamp that feeds that branch has
+//! its two inbound weights and bias refitted. Where the condition changes
+//! sign, neither step is offered.
+//!
 //! The pass only overwrites existing weights and biases: no neuron or synapse
 //! is added, removed or reordered. Every candidate is judged by the run's
 //! ordinary full-corpus scorer gate, like a refit; the least-squares work here
@@ -32,6 +40,8 @@ use crate::candidates::Candidate;
 use crate::corpus::for_each_chunk;
 use crate::graft::{gate_candidate, output_uuid, resolve_anchor};
 use crate::patch::{Node, Patch, Provenance};
+
+mod live;
 
 /// Default records the readout pass fits on (`0` = the whole corpus).
 pub const DEFAULT_READOUT_RECORDS: u64 = 0;
@@ -74,6 +84,23 @@ pub struct ReadoutSummary {
     pub sse_chain: Option<f64>,
     /// Sum of squared errors after the pair step and a second chain refit.
     pub sse_pairs: Option<f64>,
+    /// The `IF` branch every cached row takes (`positive` or `negative`), when
+    /// it could be established.
+    pub live_branch: Option<String>,
+    /// Why the live branch could not be established, so the one-sided and clamp
+    /// steps were skipped.
+    pub branch_skipped: Option<String>,
+    /// Live-branch synapses into the `IF` that the one-sided step moves (equal
+    /// pairs excluded).
+    pub one_sided: usize,
+    /// Sum of squared errors after the one-sided step and a second chain refit.
+    pub sse_one_sided: Option<f64>,
+    /// Live-branch `MINIMUM`/`MAXIMUM` clamps the pass recognised.
+    pub clamps: usize,
+    /// One reason per recognised clamp that was not refitted.
+    pub clamp_skipped: Vec<String>,
+    /// Best sum of squared errors after a clamp refit and a second chain refit.
+    pub sse_clamp: Option<f64>,
 }
 
 /// What [`readout_candidates`] returns.
@@ -381,33 +408,41 @@ fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
     x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
-/// Levenberg-Marquardt on the chain's SSE. A step is kept only when the exact
-/// SSE falls.
-fn fit_chain(theta0: &[f64], x: &[f32], z: &[f32], y: &[f32], max_iterations: usize) -> Vec<f64> {
+/// Add one row's contribution to the normal equations `JᵀJ` and `Jᵀr`.
+fn accumulate(jtj: &mut [Vec<f64>], jtr: &mut [f64], jac: &[f64], r: f64) {
+    for i in 0..jac.len() {
+        if jac[i] == 0.0 {
+            continue;
+        }
+        jtr[i] += jac[i] * r;
+        for j in 0..jac.len() {
+            jtj[i][j] += jac[i] * jac[j];
+        }
+    }
+}
+
+/// Levenberg-Marquardt over any parameter vector. `sse_of` is the exact
+/// objective, `normal_equations` fills a zeroed `JᵀJ` and `Jᵀr` at a point, and
+/// `project` pulls a stepped point back inside the bounds. A step is kept only
+/// when the exact SSE falls.
+fn lm_fit(
+    theta0: &[f64],
+    max_iterations: usize,
+    sse_of: impl Fn(&[f64]) -> f64,
+    mut normal_equations: impl FnMut(&[f64], &mut Vec<Vec<f64>>, &mut Vec<f64>),
+    project: impl Fn(&[f64], &[f64]) -> Vec<f64>,
+) -> Vec<f64> {
     let p = theta0.len();
     let mut theta = theta0.to_vec();
-    let mut current = sse(&theta, x, z, y);
+    let mut current = sse_of(&theta);
     let mut lambda = 1e-3f64;
-    let mut grad = vec![0.0; p];
     for _ in 0..max_iterations {
         if current.is_nan() || current <= 0.0 || !current.is_finite() {
             break;
         }
         let mut jtj = vec![vec![0.0; p]; p];
         let mut jtr = vec![0.0; p];
-        for ((&x, &z), &y) in x.iter().zip(z).zip(y) {
-            let (f, _) = chain_forward_into(&theta, x, z, &mut grad);
-            let r = f64::from(y) - f64::from(f);
-            for i in 0..p {
-                if grad[i] == 0.0 {
-                    continue;
-                }
-                jtr[i] += grad[i] * r;
-                for j in 0..p {
-                    jtj[i][j] += grad[i] * grad[j];
-                }
-            }
-        }
+        normal_equations(&theta, &mut jtj, &mut jtr);
         let max_diag = (0..p).map(|i| jtj[i][i]).fold(0.0, f64::max).max(1e-12);
         let mut improved = None;
         while lambda <= 1e12 {
@@ -417,8 +452,8 @@ fn fit_chain(theta0: &[f64], x: &[f32], z: &[f32], y: &[f32], max_iterations: us
             }
             if let Some(delta) = solve_dense(a, jtr.clone()) {
                 let stepped: Vec<f64> = theta.iter().zip(&delta).map(|(t, d)| t + d).collect();
-                let cand = project_theta(&stepped, &theta);
-                let s = sse(&cand, x, z, y);
+                let cand = project(&stepped, &theta);
+                let s = sse_of(&cand);
                 if s < current {
                     improved = Some((cand, s));
                     break;
@@ -436,6 +471,23 @@ fn fit_chain(theta0: &[f64], x: &[f32], z: &[f32], y: &[f32], max_iterations: us
         }
     }
     theta
+}
+
+/// Levenberg-Marquardt on the chain's SSE.
+fn fit_chain(theta0: &[f64], x: &[f32], z: &[f32], y: &[f32], max_iterations: usize) -> Vec<f64> {
+    let mut grad = vec![0.0; theta0.len()];
+    lm_fit(
+        theta0,
+        max_iterations,
+        |theta| sse(theta, x, z, y),
+        |theta, jtj, jtr| {
+            for ((&x, &z), &y) in x.iter().zip(z).zip(y) {
+                let (f, _) = chain_forward_into(theta, x, z, &mut grad);
+                accumulate(jtj, jtr, &grad, f64::from(y) - f64::from(f));
+            }
+        },
+        project_theta,
+    )
 }
 
 /// Stream the corpus and hand `on_rows` the kept rows of each chunk: for every
@@ -513,6 +565,18 @@ struct EqualPair {
     negative: usize,
 }
 
+/// The activation column of a source uuid: `k` for `input-k`, otherwise the
+/// creature's input count plus the neuron's position.
+fn column_of(creature: &CreatureExport, uuid: &str) -> Option<usize> {
+    input_index(creature, uuid).or_else(|| {
+        creature
+            .neurons
+            .iter()
+            .position(|n| n.uuid == uuid)
+            .map(|pos| creature.input + pos)
+    })
+}
+
 fn equal_pairs(creature: &CreatureExport, if_neuron: usize) -> Vec<EqualPair> {
     let if_uuid = creature.neurons[if_neuron].uuid.as_str();
     let mut used: Vec<usize> = Vec::new();
@@ -536,12 +600,8 @@ fn equal_pairs(creature: &CreatureExport, if_neuron: usize) -> Vec<EqualPair> {
         }) else {
             continue;
         };
-        let source = match input_index(creature, &p.from_uuid) {
-            Some(k) => k,
-            None => match creature.neurons.iter().position(|n| n.uuid == p.from_uuid) {
-                Some(pos) => creature.input + pos,
-                None => continue,
-            },
+        let Some(source) = column_of(creature, &p.from_uuid) else {
+            continue;
         };
         used.push(ni);
         seen.push(p.from_uuid.as_str());
@@ -599,7 +659,11 @@ fn skipped(mut summary: ReadoutSummary, why: String) -> ReadoutBatch {
 }
 
 /// Readout candidates for `output`: a refit of the `MINIMUM` chain's weights
-/// and biases and, where equal `IF` pairs exist, a shared step on them.
+/// and biases, where equal `IF` pairs exist a shared step on them and, where
+/// the `IF` condition keeps one sign on every cached row, a one-sided step on
+/// the live branch's other synapses and a refit of each live `MINIMUM` or
+/// `MAXIMUM` clamp feeding it (Issue #161). Each is followed by a second chain
+/// refit.
 ///
 /// Like a refit, a candidate carries a placeholder patch (a bare leaf whose
 /// provenance says `readout`); it is journalled and judged like any other
@@ -724,75 +788,35 @@ pub fn readout_candidates(
         }
     }
 
+    let fit = Fit {
+        creature,
+        checksum,
+        output,
+        corpus: Corpus {
+            creature,
+            output,
+            training_dir,
+            chunk_records,
+            threads: controls.threads,
+            stride,
+        },
+        chain: &chain,
+        pairs: &pairs,
+        theta1: &theta1,
+        xs: &xs,
+        zs: &zs,
+        ys: &ys,
+        sse0,
+        sse1,
+        rows,
+        corpus_identity,
+        max_iterations: controls.max_iterations,
+    };
+
     // Shared step on equal IF pairs.
     if chain.if_feeds_chain_only && !pairs.is_empty() {
-        let p = theta1.len();
-        let mut grad = vec![0.0; p];
-        let mut w = Vec::with_capacity(rows);
-        let mut dzs = Vec::with_capacity(rows);
-        for ((&x, &z), &y) in xs.iter().zip(&zs).zip(&ys) {
-            let (f, dz) = chain_forward_into(&theta1, x, z, &mut grad);
-            w.push((f64::from(y) - f64::from(f)) * dz);
-            dzs.push(dz);
-        }
         let sources: Vec<usize> = pairs.iter().map(|q| q.source).collect();
-        let mut g = vec![0.0f64; pairs.len()];
-        scan(
-            creature,
-            output,
-            training_dir,
-            chunk_records,
-            controls.threads,
-            stride,
-            &sources,
-            |first, block| {
-                for (j, r) in block.chunks_exact(sources.len() + 1).enumerate() {
-                    for (s, gs) in g.iter_mut().enumerate() {
-                        *gs -= 2.0 * w[first + j] * f64::from(r[s]);
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        let mut q = vec![0.0f64; rows];
-        scan(
-            creature,
-            output,
-            training_dir,
-            chunk_records,
-            controls.threads,
-            stride,
-            &sources,
-            |first, block| {
-                for (j, r) in block.chunks_exact(sources.len() + 1).enumerate() {
-                    q[first + j] = g
-                        .iter()
-                        .enumerate()
-                        .map(|(s, gs)| gs * f64::from(r[s]))
-                        .sum();
-                }
-                Ok(())
-            },
-        )?;
-        let g2: f64 = g.iter().map(|v| v * v).sum();
-        let curvature: f64 = dzs.iter().zip(&q).map(|(d, q)| (d * q) * (d * q)).sum();
-        let eta_star = (g2 / 2.0) / curvature;
-        let mut best: Option<(f64, f64)> = None;
-        if eta_star.is_finite() && eta_star > 0.0 {
-            for m in [0.25, 0.5, 1.0, 2.0] {
-                let eta = eta_star * m;
-                let z2: Vec<f32> = zs
-                    .iter()
-                    .zip(&q)
-                    .map(|(&z, q)| (f64::from(z) - eta * q) as f32)
-                    .collect();
-                let s = sse(&theta1, &xs, &z2, &ys);
-                if s < sse1 && best.is_none_or(|(_, b)| s < b) {
-                    best = Some((eta, s));
-                }
-            }
-        }
-        if let Some((eta, _)) = best {
+        if let Some(Step { eta, g, q }) = fit.shared_step(&sources, &|_, _| true)?.step {
             let new_weights: Vec<f64> = pairs
                 .iter()
                 .zip(&g)
@@ -811,11 +835,7 @@ pub fn readout_candidates(
                     "the shared step left the weight bounds or reached zero".into(),
                 ));
             } else {
-                let z2: Vec<f32> = zs
-                    .iter()
-                    .zip(&q)
-                    .map(|(&z, q)| (f64::from(z) - eta * q) as f32)
-                    .collect();
+                let z2 = fit.shifted(&q, eta);
                 let theta2 = fit_chain(&theta1, &xs, &z2, &ys, controls.max_iterations);
                 let sse2 = sse(&theta2, &xs, &z2, &ys);
                 summary.sse_pairs = Some(sse2);
@@ -850,6 +870,11 @@ pub fn readout_candidates(
             }
         }
     }
+
+    // Live branch: the one-sided step and the clamp refit.
+    if chain.if_feeds_chain_only {
+        live::live_candidates(&fit, &mut summary, &mut candidates, &mut discarded)?;
+    }
     Ok(ReadoutBatch {
         candidates,
         discarded,
@@ -857,11 +882,178 @@ pub fn readout_candidates(
     })
 }
 
+/// Where the corpus lives and how it is sampled, for the scans each step makes.
+struct Corpus<'a> {
+    creature: &'a CreatureExport,
+    output: usize,
+    training_dir: &'a Path,
+    chunk_records: usize,
+    threads: usize,
+    stride: usize,
+}
+
+impl Corpus<'_> {
+    /// [`scan`] over this corpus.
+    fn scan<F>(&self, columns: &[usize], on_rows: F) -> Result<usize, String>
+    where
+        F: FnMut(usize, &[f32]) -> Result<(), String>,
+    {
+        scan(
+            self.creature,
+            self.output,
+            self.training_dir,
+            self.chunk_records,
+            self.threads,
+            self.stride,
+            columns,
+            on_rows,
+        )
+    }
+}
+
+/// Everything a step after the chain refit needs: the incumbent, the cached
+/// `(x, z, y)` rows and the refitted chain.
+struct Fit<'a> {
+    creature: &'a CreatureExport,
+    checksum: &'a str,
+    output: usize,
+    corpus: Corpus<'a>,
+    chain: &'a ReadoutChain,
+    pairs: &'a [EqualPair],
+    theta1: &'a [f64],
+    xs: &'a [f32],
+    zs: &'a [f32],
+    ys: &'a [f32],
+    sse0: f64,
+    sse1: f64,
+    rows: usize,
+    corpus_identity: &'a str,
+    max_iterations: usize,
+}
+
+/// A step along the gradient of the `IF` activation.
+struct Step {
+    /// Step length.
+    eta: f64,
+    /// Gradient of the SSE with respect to each source's weight.
+    g: Vec<f64>,
+    /// Per-row change in the `IF` activation per unit `eta` (`Σ g·a`).
+    q: Vec<f64>,
+}
+
+/// What [`Fit::shared_step`] found.
+struct StepSearch {
+    /// The best step the predicate allowed that beats the chain refit.
+    step: Option<Step>,
+    /// `true` when some step beat the chain refit but the predicate refused it.
+    refused: bool,
+}
+
+impl Fit<'_> {
+    /// The `IF` activation moved by `-eta·q`, as the network's `f32`.
+    fn shifted(&self, q: &[f64], eta: f64) -> Vec<f32> {
+        self.zs
+            .iter()
+            .zip(q)
+            .map(|(&z, q)| (f64::from(z) - eta * q) as f32)
+            .collect()
+    }
+
+    /// One gradient step on the weights of `sources` (activation columns),
+    /// with an exact line search over `eta`. `valid(eta, &g)` says which etas
+    /// may be chosen.
+    fn shared_step(
+        &self,
+        sources: &[usize],
+        valid: &dyn Fn(f64, &[f64]) -> bool,
+    ) -> Result<StepSearch, String> {
+        let p = self.theta1.len();
+        let mut grad = vec![0.0; p];
+        let mut w = Vec::with_capacity(self.rows);
+        let mut dzs = Vec::with_capacity(self.rows);
+        for ((&x, &z), &y) in self.xs.iter().zip(self.zs).zip(self.ys) {
+            let (f, dz) = chain_forward_into(self.theta1, x, z, &mut grad);
+            w.push((f64::from(y) - f64::from(f)) * dz);
+            dzs.push(dz);
+        }
+        let mut g = vec![0.0f64; sources.len()];
+        self.corpus.scan(sources, |first, block| {
+            for (j, r) in block.chunks_exact(sources.len() + 1).enumerate() {
+                for (s, gs) in g.iter_mut().enumerate() {
+                    *gs -= 2.0 * w[first + j] * f64::from(r[s]);
+                }
+            }
+            Ok(())
+        })?;
+        let mut q = vec![0.0f64; self.rows];
+        self.corpus.scan(sources, |first, block| {
+            for (j, r) in block.chunks_exact(sources.len() + 1).enumerate() {
+                q[first + j] = g
+                    .iter()
+                    .enumerate()
+                    .map(|(s, gs)| gs * f64::from(r[s]))
+                    .sum();
+            }
+            Ok(())
+        })?;
+        let g2: f64 = g.iter().map(|v| v * v).sum();
+        let curvature: f64 = dzs.iter().zip(&q).map(|(d, q)| (d * q) * (d * q)).sum();
+        let eta_star = (g2 / 2.0) / curvature;
+        let mut best: Option<(f64, f64)> = None;
+        let mut refused = false;
+        if eta_star.is_finite() && eta_star > 0.0 {
+            for m in [0.25, 0.5, 1.0, 2.0] {
+                let eta = eta_star * m;
+                let z2 = self.shifted(&q, eta);
+                let s = sse(self.theta1, self.xs, &z2, self.ys);
+                if s < self.sse1 {
+                    if !valid(eta, &g) {
+                        refused = true;
+                    } else if best.is_none_or(|(_, b)| s < b) {
+                        best = Some((eta, s));
+                    }
+                }
+            }
+        }
+        Ok(StepSearch {
+            step: best.map(|(eta, _)| Step { eta, g, q }),
+            refused,
+        })
+    }
+
+    /// Gate `c` and file it as a candidate, or as a discard labelled `label`.
+    #[allow(clippy::too_many_arguments)]
+    fn offer(
+        &self,
+        c: CreatureExport,
+        id: String,
+        label: &str,
+        sse2: f64,
+        notes: Vec<String>,
+        candidates: &mut Vec<Candidate>,
+        discarded: &mut Vec<(String, String)>,
+    ) {
+        match gate_candidate(&c) {
+            Ok(()) => candidates.push(placeholder(
+                c,
+                id,
+                self.output,
+                self.checksum,
+                self.sse0 - sse2,
+                self.rows,
+                notes,
+            )),
+            Err(e) => discarded.push((format!("{id} (readout {label})"), e.to_string())),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::corpus::write_bin_file;
     use crate::graft::fixtures::{identity_creature, if_output_creature, min_clamped_if_creature};
+    use neat_core::{NeuronExport, SynapseExport};
 
     fn controls() -> ReadoutControls {
         ReadoutControls {
@@ -1162,5 +1354,293 @@ mod tests {
         }
         let d = (f64::from(chain_eval(&t32, 0.8, 0.4 + h as f32)) - f64::from(f)) / h;
         assert!((d - dz).abs() < 1e-3);
+    }
+
+    fn note(c: &Candidate, n: &str) -> bool {
+        c.patch.provenance.notes.contains(&n.to_string())
+    }
+
+    /// The fixture with a constant-fed positive condition and a live `MINIMUM`
+    /// clamp (`min(0.8·input-2, feat) + 0.1`) feeding the `IF` untyped.
+    fn live_fixture() -> CreatureExport {
+        let mut c = fixture();
+        let neuron = |uuid: &str, kind: &str, bias: f64, squash: Option<&str>| NeuronExport {
+            id: None,
+            neuron_type: kind.into(),
+            uuid: uuid.into(),
+            bias,
+            squash: squash.map(str::to_string),
+        };
+        let syn = |from: &str, to: &str, weight: f64, role: Option<&str>| SynapseExport {
+            from_uuid: from.into(),
+            to_uuid: to.into(),
+            weight,
+            synapse_type: role.map(str::to_string),
+        };
+        let i = edge(&c, "input-0", "body-if");
+        c.synapses[i].weight = 0.1;
+        let mut neurons = vec![
+            neuron("one", "constant", 1.0, None),
+            neuron("feat", "hidden", 0.0, Some("IDENTITY")),
+            neuron("live-clamp", "hidden", 0.1, Some("MINIMUM")),
+        ];
+        neurons.append(&mut c.neurons);
+        c.neurons = neurons;
+        c.synapses.extend([
+            syn("one", "body-if", 0.5, Some("condition")),
+            syn("input-1", "feat", 1.0, None),
+            syn("input-2", "live-clamp", 0.8, None),
+            syn("feat", "live-clamp", 1.0, None),
+            syn("live-clamp", "body-if", 0.7, None),
+        ]);
+        let c = sorted(c);
+        gate_candidate(&c).unwrap();
+        c
+    }
+
+    fn changed_target(f: impl Fn(&mut CreatureExport)) -> CreatureExport {
+        let mut t = live_fixture();
+        f(&mut t);
+        t
+    }
+
+    fn weight_of(c: &CreatureExport, from: &str, to: &str) -> f64 {
+        c.synapses[edge(c, from, to)].weight
+    }
+
+    fn uuids(c: &CreatureExport) -> Vec<String> {
+        c.neurons.iter().map(|n| n.uuid.clone()).collect()
+    }
+
+    #[test]
+    fn the_one_sided_step_moves_only_the_live_branch() {
+        let original = live_fixture();
+        let target = changed_target(|t| {
+            let i = edge(t, "input-1", "body-if");
+            t.synapses[i].weight = 2.5;
+        });
+        let (tmp, recs) = corpus_for(&target, inputs(400));
+        let batch = run(&original, tmp.path(), 400);
+        assert_eq!(batch.summary.skipped, None, "{:?}", batch.summary);
+        assert_eq!(batch.summary.live_branch.as_deref(), Some("positive"));
+        assert_eq!(batch.summary.branch_skipped, None);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=one-sided"))
+            .unwrap_or_else(|| panic!("one-sided: {:?}", batch.discarded));
+        assert!(note(cand, "branch=positive"));
+        let c = &cand.creature;
+        let (old, new) = (
+            weight_of(&original, "input-1", "body-if"),
+            weight_of(c, "input-1", "body-if"),
+        );
+        assert!(new != old && new > 0.0, "{new} vs {old}");
+        let dead = |c: &CreatureExport| {
+            c.synapses[c
+                .synapses
+                .iter()
+                .position(|s| s.from_uuid == "input-2" && s.to_uuid == "body-if")
+                .unwrap()]
+            .weight
+        };
+        assert_eq!(dead(c), dead(&original));
+        assert_eq!(c.neurons.len(), original.neurons.len());
+        assert_eq!(shape(c), shape(&original));
+        assert_eq!(uuids(c), uuids(&original));
+        assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
+        assert_eq!(batch.summary.one_sided, 2);
+        assert!(batch.summary.sse_one_sided.is_some());
+    }
+
+    #[test]
+    fn a_condition_that_takes_both_branches_offers_no_live_step() {
+        let original = fixture();
+        let (tmp, _) = corpus_for(&shifted_chain(), inputs(300));
+        let batch = run(&original, tmp.path(), 300);
+        assert!(
+            batch
+                .candidates
+                .iter()
+                .all(|c| !note(c, "step=one-sided") && !note(c, "step=clamp"))
+        );
+        assert!(
+            batch
+                .summary
+                .branch_skipped
+                .as_deref()
+                .unwrap()
+                .contains("changes sign"),
+            "{:?}",
+            batch.summary
+        );
+        assert_eq!(batch.summary.live_branch, None);
+        assert!(batch.candidates.iter().any(|c| note(c, "step=chain")));
+    }
+
+    #[test]
+    fn the_live_clamp_refit_changes_only_the_clamp_and_the_chain() {
+        let original = live_fixture();
+        let target = changed_target(|t| {
+            let i = edge(t, "input-2", "live-clamp");
+            t.synapses[i].weight = 0.6;
+            let i = edge(t, "feat", "live-clamp");
+            t.synapses[i].weight = 1.2;
+            let p = t
+                .neurons
+                .iter()
+                .position(|n| n.uuid == "live-clamp")
+                .unwrap();
+            t.neurons[p].bias = -0.05;
+        });
+        let (tmp, recs) = corpus_for(&target, inputs(400));
+        let batch = run(&original, tmp.path(), 400);
+        assert_eq!(batch.summary.clamps, 1);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=clamp"))
+            .unwrap_or_else(|| panic!("clamp: {:?} {:?}", batch.summary, batch.discarded));
+        assert!(note(cand, "clamp=live-clamp"));
+        assert!(note(cand, "squash=MINIMUM"));
+        let c = &cand.creature;
+        assert_eq!(shape(c), shape(&original));
+        assert_eq!(uuids(c), uuids(&original));
+        let chain = find_chain(&original, 0).unwrap();
+        let mut allowed_syn: Vec<usize> = chain
+            .links
+            .iter()
+            .flat_map(|l| [l.input_synapse, l.inner_synapse])
+            .collect();
+        allowed_syn.push(edge(&original, "input-2", "live-clamp"));
+        allowed_syn.push(edge(&original, "feat", "live-clamp"));
+        let mut allowed_neuron: Vec<usize> = chain.links.iter().map(|l| l.neuron).collect();
+        allowed_neuron.push(
+            original
+                .neurons
+                .iter()
+                .position(|n| n.uuid == "live-clamp")
+                .unwrap(),
+        );
+        for (i, (a, b)) in c.synapses.iter().zip(&original.synapses).enumerate() {
+            if !allowed_syn.contains(&i) {
+                assert_eq!(a, b, "synapse {i}");
+            }
+        }
+        for (i, (a, b)) in c.neurons.iter().zip(&original.neurons).enumerate() {
+            if !allowed_neuron.contains(&i) {
+                assert_eq!(a, b, "neuron {i}");
+            }
+        }
+        assert_ne!(
+            weight_of(c, "input-2", "live-clamp"),
+            weight_of(&original, "input-2", "live-clamp")
+        );
+        assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
+        assert!(batch.summary.sse_clamp.unwrap() < batch.summary.sse_before);
+    }
+
+    #[test]
+    fn a_clamp_formula_mismatch_skips_only_the_clamp() {
+        let original = live_fixture();
+        let target = changed_target(|t| {
+            let i = edge(t, "input-2", "live-clamp");
+            t.synapses[i].weight = 0.6;
+            let i = edge(t, "input-1", "body-if");
+            t.synapses[i].weight = 2.5;
+        });
+        let mut x = inputs(210);
+        for r in x.iter_mut().step_by(7) {
+            r[2] = f32::NAN;
+        }
+        let (tmp, _) = corpus_for(&target, x);
+        let batch = run(&original, tmp.path(), 210);
+        assert_eq!(batch.summary.skipped, None, "{:?}", batch.summary);
+        assert!(batch.candidates.iter().all(|c| !note(c, "step=clamp")));
+        assert!(
+            batch
+                .summary
+                .clamp_skipped
+                .iter()
+                .any(|r| r.contains("does not match")),
+            "{:?}",
+            batch.summary
+        );
+        assert!(batch.candidates.iter().any(|c| note(c, "step=one-sided")));
+    }
+
+    #[test]
+    fn equal_partners_stay_equal_under_the_one_sided_step() {
+        let original = with_pair(live_fixture(), 2.0);
+        gate_candidate(&original).unwrap();
+        let target = with_pair(live_fixture(), 2.0);
+        let target = changed_target_from(target, |t| {
+            let i = edge(t, "live-clamp", "body-if");
+            t.synapses[i].weight = 1.1;
+        });
+        let (tmp, _) = corpus_for(&target, inputs(400));
+        let batch = run(&original, tmp.path(), 400);
+        assert_eq!(batch.summary.pairs, 1);
+        assert_eq!(batch.summary.one_sided, 1);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=one-sided"))
+            .unwrap_or_else(|| panic!("one-sided: {:?} {:?}", batch.summary, batch.discarded));
+        let pair: Vec<f64> = cand
+            .creature
+            .synapses
+            .iter()
+            .filter(|s| s.from_uuid == "input-1" && s.to_uuid == "body-if")
+            .map(|s| s.weight)
+            .collect();
+        assert_eq!(pair, vec![2.0, 2.0]);
+        assert_ne!(
+            weight_of(&cand.creature, "live-clamp", "body-if"),
+            weight_of(&original, "live-clamp", "body-if")
+        );
+    }
+
+    fn changed_target_from(
+        mut t: CreatureExport,
+        f: impl Fn(&mut CreatureExport),
+    ) -> CreatureExport {
+        f(&mut t);
+        t
+    }
+
+    #[test]
+    fn a_maximum_clamp_is_recognised() {
+        let mut c = live_fixture();
+        let p = c
+            .neurons
+            .iter()
+            .position(|n| n.uuid == "live-clamp")
+            .unwrap();
+        c.neurons[p].squash = Some("MAXIMUM".into());
+        let target = changed_target_from(c.clone(), |t| {
+            let i = edge(t, "feat", "live-clamp");
+            t.synapses[i].weight = 1.3;
+        });
+        let (tmp, _) = corpus_for(&target, inputs(300));
+        let batch = run(&c, tmp.path(), 300);
+        assert_eq!(batch.summary.clamps, 1);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=clamp"))
+            .unwrap_or_else(|| panic!("clamp: {:?} {:?}", batch.summary, batch.discarded));
+        assert!(note(cand, "squash=MAXIMUM"));
+    }
+
+    #[test]
+    fn the_one_sided_predicate_refuses_unsafe_weights() {
+        use live::keeps_live_weights;
+        assert!(keeps_live_weights(&[1.0, -2.0], 0.5, &[0.5, -0.5]));
+        assert!(!keeps_live_weights(&[1.0], 1.0, &[2.0]), "sign flip");
+        assert!(!keeps_live_weights(&[1.0], 1.0, &[1.0]), "zero");
+        assert!(!keeps_live_weights(&[1.0], 1.0, &[-2e6]), "out of range");
+        assert!(!keeps_live_weights(&[1.0], 1.0, &[f64::NAN]), "not finite");
+        assert!(!keeps_live_weights(&[-1.0], 1.0, &[-2.0]), "negative flip");
     }
 }
