@@ -7,6 +7,26 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
+- **Readout chain refit (Issue #158).** Each iteration whose incumbent (on that
+  output) has not yet been through it runs a readout pass ahead of that
+  iteration's grafts, entering the same cohort as those grafts, ahead of them,
+  so an accepted readout is what later grafts build on. Only a full-corpus
+  scorer result accepts one; under the legacy screen they can be dropped by the
+  sample, which only ranks. Forests walks
+  `output-N` back through two-input untyped `MINIMUM` clamps of one input to
+  an `IF`, caches the input, the `IF` activation and the target in one forward
+  pass, and refuses unless the nested-minimum formula reproduces the compiled
+  network exactly. It then fits the chain weights and biases by damped
+  Gauss-Newton (Levenberg-Marquardt) on corpus SSE, keeping them finite,
+  within +/-1e6 and never exactly zero. Where an `IF` source has equal positive
+  and negative weights, it steps that shared weight along the chain-loss
+  gradient (line-searched), writes the same value to both synapses and refits
+  the chain. Up to two candidates (`chain`, `pairs`) change only existing
+  weights and biases; a losing candidate is never written. On by default; `--no-readout-refit` turns it off,
+  `--readout-records` samples the fit, and it is skipped under `--enhancements`.
+  It is skipped once the full-corpus scorer has judged every one of its
+  candidates on that incumbent, and reruns after the incumbent changes; while
+  the legacy sample screen drops any of them, it runs again next iteration.
 - **Exact cohort ranking (Issue #136).** Opt-in `--ranking-mode exact` sends
   every valid generated candidate and its parent through one full-corpus
   scorer cohort call, then verifies the highest-ranked eligible candidate in

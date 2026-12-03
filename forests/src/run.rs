@@ -229,6 +229,8 @@ fn file_learnings(
         .iter()
         // A refit is not a patch: nothing to replay elsewhere (Issue #137).
         .filter(|c| !crate::refit::is_refit_patch(&c.patch))
+        // Nor is a readout refit (Issue #158).
+        .filter(|c| !crate::readout::is_readout_patch(&c.patch))
         .filter_map(|c| {
             let delta = c.full_delta?;
             let accepted = record.winner.as_deref() == Some(c.id.as_str());
@@ -512,6 +514,9 @@ pub fn run_forests(
     // `--refit-every` that is a multiple of the output count cannot land on
     // the same output every time.
     let mut output_visits: Vec<u64> = vec![0; state.incumbent.creature.output];
+    // The incumbent checksum the readout pass last ran on, per output
+    // (Issue #158).
+    let mut readout_ran_on: Vec<Option<String>> = vec![None; state.incumbent.creature.output];
     let mut iterations = 0u64;
     let mut acceptances = 0u64;
     let mut scorer_failures = 0u64;
@@ -1064,6 +1069,71 @@ pub fn run_forests(
                 Err(e) => log::warn(&format!("refit: {e}")),
             }
         }
+        // The pass is skipped once a full-corpus scorer call has judged every
+        // one of its candidates on this incumbent, and reruns after the
+        // incumbent changes. A sample-screen drop does not count: it ranks, it
+        // does not accept (Issue #158).
+        let mut readout_ids: Vec<String> = Vec::new();
+        let mut readout_ran_checksum = String::new();
+        if cfg.readout_refit
+            && !cfg.enhancements
+            && readout_ran_on[output].as_deref() != Some(state.incumbent.checksum.as_str())
+        {
+            readout_ran_checksum = state.incumbent.checksum.clone();
+            let readout_started = Instant::now();
+            match crate::readout::readout_candidates(
+                &state.incumbent.creature,
+                &state.incumbent.checksum,
+                output,
+                &cfg.training_data,
+                cfg.chunk_records,
+                corpus.record_count,
+                &crate::readout::ReadoutControls {
+                    records: cfg.readout_records,
+                    threads: cfg.analysis_threads,
+                    max_iterations: 50,
+                },
+                &corpus.identity,
+            ) {
+                Ok(crate::readout::ReadoutBatch {
+                    candidates: readouts,
+                    discarded: readout_discarded,
+                    summary,
+                }) => {
+                    if let Some(why) = &summary.skipped {
+                        log::detail(&format!("readout: skipped: {why}"));
+                    } else {
+                        let show =
+                            |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x:.6}"));
+                        log::detail(&format!(
+                            "readout: {} clamp(s), {} equal IF pair(s) on {} rows: SSE {:.6} → chain {} / pairs {} → {} candidate(s) in {} ms",
+                            summary.links,
+                            summary.pairs,
+                            summary.rows,
+                            summary.sse_before,
+                            show(summary.sse_chain),
+                            show(summary.sse_pairs),
+                            readouts.len(),
+                            readout_started.elapsed().as_millis()
+                        ));
+                    }
+                    if readouts.is_empty() {
+                        readout_ran_on[output] = Some(readout_ran_checksum.clone());
+                    } else {
+                        strategies.push("readout".into());
+                        readout_ids = readouts.iter().map(|c| c.id.clone()).collect();
+                    }
+                    let mut ordered = readouts;
+                    ordered.append(&mut candidates);
+                    candidates = ordered;
+                    discarded.extend(readout_discarded);
+                }
+                Err(e) => {
+                    readout_ran_on[output] = Some(readout_ran_checksum.clone());
+                    log::warn(&format!("readout: {e}"));
+                }
+            }
+        }
         for (id, why) in &discarded {
             log::detail(&format!("discarded {id}: {why}"));
         }
@@ -1220,6 +1290,23 @@ pub fn run_forests(
         if let Some(v) = &outcome.veto {
             log::warn(v);
         }
+        // Exact ranking scores the entire cohort on the full corpus; its
+        // standalone verification scores at most one candidate. Ranking is
+        // sufficient to spend the pass, never to accept a winner. In legacy
+        // mode every readout must survive the screen and be fully scored.
+        // Scorer failures and baseline vetoes must not spend it (Issue #158).
+        let readout_scores = outcome
+            .ranking
+            .as_ref()
+            .map(|ranking| &ranking.scores)
+            .or_else(|| outcome.full.as_ref().map(|full| &full.scores));
+        if outcome.veto.is_none()
+            && let Some(scores) = readout_scores
+            && !readout_ids.is_empty()
+            && readout_ids.iter().all(|id| scores.contains_key(id))
+        {
+            readout_ran_on[output] = Some(readout_ran_checksum.clone());
+        }
         match (&outcome.winner, &outcome.full) {
             (Some((id, improvement)), Some(full)) => {
                 let winner = candidates
@@ -1353,7 +1440,7 @@ pub fn run_forests(
                 state.runner_ups = candidates
                     .iter()
                     .filter(|c| &c.id != id && c.combo.is_empty())
-                    .filter(|c| !crate::refit::is_refit(c))
+                    .filter(|c| !crate::refit::is_refit(c) && !crate::readout::is_readout(c))
                     .filter(|c| {
                         full.scores
                             .get(&c.id)
@@ -1401,7 +1488,9 @@ pub fn run_forests(
                         candidates
                             .iter()
                             .filter(|c| c.combo.is_empty())
-                            .filter(|c| !crate::refit::is_refit(c))
+                            .filter(|c| {
+                                !crate::refit::is_refit(c) && !crate::readout::is_readout(c)
+                            })
                             .filter(|c| {
                                 f.scores
                                     .get(&c.id)
@@ -2677,6 +2766,368 @@ pub(crate) mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A scorer that finds every candidate no better than the baseline.
+    struct NoBetterScorer(LocalMseScorer);
+
+    impl crate::scorer::DirectoryScorer for NoBetterScorer {
+        fn identity(&self) -> String {
+            self.0.identity()
+        }
+
+        fn score_directory(
+            &self,
+            creature_dir: &std::path::Path,
+            training_dir: &std::path::Path,
+            mode: crate::scorer::ScorerMode,
+        ) -> Result<
+            std::collections::BTreeMap<String, crate::scorer::ScoreResult>,
+            crate::scorer::ScorerError,
+        > {
+            let mut scores = self.0.score_directory(creature_dir, training_dir, mode)?;
+            let baseline = scores.get("baseline").cloned();
+            if let Some(b) = baseline {
+                for (stem, r) in scores.iter_mut() {
+                    if stem != "baseline" {
+                        *r = b.clone();
+                    }
+                }
+            }
+            Ok(scores)
+        }
+    }
+
+    /// A corpus over four inputs whose targets come from the chain fixture
+    /// with other chain weights and biases, so a readout refit has something
+    /// to recover.
+    fn readout_fixture() -> (tempfile::TempDir, ForestsConfig, neat_core::CreatureExport) {
+        readout_fixture_with(false)
+    }
+
+    /// `paired` adds a `negative` partner to `input-1 → body-if` at the
+    /// `positive` weight, and moves both to 2.6 in the target, so the pass
+    /// emits a pairs candidate beside the chain one.
+    fn readout_fixture_with(
+        paired: bool,
+    ) -> (tempfile::TempDir, ForestsConfig, neat_core::CreatureExport) {
+        let (tmp, mut cfg) = fixture();
+        let mut original = crate::graft::fixtures::min_clamped_if_creature(4);
+        if paired {
+            let i = original
+                .synapses
+                .iter()
+                .position(|s| s.from_uuid == "input-1" && s.to_uuid == "body-if")
+                .unwrap();
+            let mut dup = original.synapses[i].clone();
+            dup.synapse_type = Some("negative".into());
+            original.synapses.push(dup);
+        }
+        let role = |t: &Option<String>| match t.as_deref() {
+            None => 0,
+            Some("condition") => 1,
+            Some("negative") => 2,
+            _ => 3,
+        };
+        // Production creatures keep their synapses in canonical (from, to)
+        // order, which the fixture does not.
+        let rank = |uuid: &str| match uuid {
+            "body-if" => 4,
+            "clamp-0" => 5,
+            "output-0" => 6,
+            other => other.trim_start_matches("input-").parse().unwrap(),
+        };
+        original
+            .synapses
+            .sort_by_key(|s| (rank(&s.from_uuid), rank(&s.to_uuid), role(&s.synapse_type)));
+        let mut target = original.clone();
+        for s in target.synapses.iter_mut() {
+            match (s.from_uuid.as_str(), s.to_uuid.as_str()) {
+                ("input-3", "clamp-0") => s.weight = 0.9,
+                ("body-if", "clamp-0") => s.weight = 0.62,
+                ("input-1", "body-if") if paired => s.weight = 2.6,
+                _ => {}
+            }
+        }
+        for n in target.neurons.iter_mut() {
+            match n.uuid.as_str() {
+                "clamp-0" => n.bias = 0.03,
+                "output-0" => n.bias = -0.02,
+                _ => {}
+            }
+        }
+        let mut net = neat_core::compile_creature(&target).unwrap();
+        let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..600u32)
+            .map(|i| {
+                let x = vec![
+                    if i % 3 == 0 { 1.0 } else { -1.0 },
+                    ((i * 7) % 13) as f32 / 13.0,
+                    ((i * 5) % 11) as f32 / 11.0,
+                    ((i * 3) % 19) as f32 / 9.0 - 0.5,
+                ];
+                let y = net.activate(&x, 1);
+                (x, y)
+            })
+            .collect();
+        let train = tmp.path().join("train-readout");
+        std::fs::create_dir_all(&train).unwrap();
+        write_bin_file(&train.join("0.bin"), &recs).unwrap();
+        let creature = tmp.path().join("chain.json");
+        std::fs::write(
+            &creature,
+            neat_core::creature_to_json_pretty(&original).unwrap(),
+        )
+        .unwrap();
+        cfg.creature = creature;
+        cfg.training_data = train;
+        cfg.output_dir = tmp.path().join("out-readout");
+        cfg.max_iterations = Some(2);
+        cfg.screen_sample_rate = None;
+        (tmp, cfg, original)
+    }
+
+    fn readout_offered(r: &RunResult) -> usize {
+        experiments_of(r)
+            .iter()
+            .flat_map(|e| e.candidates.iter())
+            .filter(|c| c.strategy == "readout")
+            .count()
+    }
+
+    #[test]
+    fn the_loop_offers_and_accepts_a_readout_refit() {
+        let (_tmp, mut cfg, original) = readout_fixture();
+        // One iteration: the readout is the winner before any graft grows the shape.
+        cfg.max_iterations = Some(1);
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        let experiments = experiments_of(&r);
+        assert!(
+            experiments
+                .iter()
+                .flat_map(|e| e.candidates.iter())
+                .any(|c| c.strategy == "readout" && c.full_score.is_some()),
+            "a readout candidate is fully scored"
+        );
+        assert!(
+            experiments.iter().any(|e| {
+                e.winner.as_ref().is_some_and(|w| {
+                    e.candidates
+                        .iter()
+                        .any(|c| &c.id == w && c.strategy == "readout")
+                })
+            }),
+            "a readout candidate wins an experiment"
+        );
+        let best = neat_core::parse_creature_json(&std::fs::read_to_string(&r.best_path).unwrap())
+            .unwrap();
+        assert_eq!(best.neurons.len(), original.neurons.len());
+        let shape = |c: &neat_core::CreatureExport| {
+            c.synapses
+                .iter()
+                .map(|s| {
+                    (
+                        s.from_uuid.clone(),
+                        s.to_uuid.clone(),
+                        s.synapse_type.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&best), shape(&original));
+        let changed = best
+            .synapses
+            .iter()
+            .zip(&original.synapses)
+            .any(|(a, b)| a.weight != b.weight)
+            || best
+                .neurons
+                .iter()
+                .zip(&original.neurons)
+                .any(|(a, b)| a.bias != b.bias);
+        assert!(changed, "a chain weight or bias moved");
+    }
+
+    #[test]
+    fn readout_refit_off_offers_none() {
+        let (_tmp, mut cfg, _) = readout_fixture();
+        cfg.readout_refit = false;
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(readout_offered(&r), 0);
+    }
+
+    #[test]
+    fn the_readout_pass_skips_a_creature_without_the_chain() {
+        let (_tmp, cfg) = fixture();
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(readout_offered(&r), 0);
+    }
+
+    #[test]
+    fn a_losing_readout_candidate_is_not_written() {
+        let (_tmp, cfg, original) = readout_fixture();
+        let r = run_forests(
+            &cfg,
+            &NoBetterScorer(LocalMseScorer::new()),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(readout_offered(&r) > 0, "the readout was offered");
+        assert_eq!(r.acceptances, 0);
+        let best = neat_core::parse_creature_json(&std::fs::read_to_string(&r.best_path).unwrap())
+            .unwrap();
+        assert_eq!(
+            neat_core::creature_to_json(&best).unwrap(),
+            neat_core::creature_to_json(&original).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_readout_that_lost_on_the_full_corpus_is_not_offered_again() {
+        let (_tmp, mut cfg, _) = readout_fixture();
+        cfg.max_iterations = Some(3);
+        cfg.screen_sample_rate = None;
+        let r = run_forests(
+            &cfg,
+            &NoBetterScorer(LocalMseScorer::new()),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let mut experiments = experiments_of(&r);
+        experiments.sort_by_key(|e| e.iteration);
+        assert!(experiments.len() >= 2, "more than one experiment ran");
+        let offered = |e: &ExperimentRecord| {
+            e.candidates
+                .iter()
+                .filter(|c| c.strategy == "readout" && c.full_score.is_some())
+                .count()
+        };
+        assert!(offered(&experiments[0]) > 0, "first experiment offers it");
+        for e in &experiments[1..] {
+            assert_eq!(offered(e), 0, "iteration {} offers no readout", e.iteration);
+        }
+    }
+
+    #[test]
+    fn exact_readout_rejections_spend_the_pass_on_the_same_incumbent() {
+        for below_threshold in [true, false] {
+            let (_tmp, mut cfg, _) = readout_fixture_with(true);
+            cfg.max_iterations = Some(2);
+            cfg.ranking_mode = RankingMode::Exact;
+            let verification = if below_threshold {
+                cfg.min_improvement = 1.0;
+                Verification::Normal
+            } else {
+                Verification::Regression
+            };
+            let scorer = CohortScorer {
+                verification,
+                ..Default::default()
+            };
+            let r = run_forests(&cfg, &scorer, &CancelToken::new()).unwrap();
+            assert_eq!(r.acceptances, 0);
+            let mut experiments = experiments_of(&r);
+            experiments.sort_by_key(|e| e.iteration);
+            assert_eq!(experiments.len(), 2);
+            assert_eq!(scorer.cohorts.get(), 2);
+            assert_eq!(
+                experiments[0].incumbent_checksum,
+                experiments[1].incumbent_checksum
+            );
+            let first: Vec<_> = experiments[0]
+                .candidates
+                .iter()
+                .filter(|c| c.strategy == "readout")
+                .collect();
+            assert_eq!(first.len(), 2, "chain and pairs candidates");
+            assert!(first.iter().all(|c| c.exact_score.is_some()));
+            assert_eq!(
+                experiments[0]
+                    .candidates
+                    .iter()
+                    .filter(|c| c.full_score.is_some())
+                    .count(),
+                usize::from(!below_threshold)
+            );
+            assert!(
+                experiments[1]
+                    .candidates
+                    .iter()
+                    .all(|c| c.strategy != "readout"),
+                "a fully ranked, rejected readout must not be offered again"
+            );
+        }
+    }
+
+    /// Honest on the sample screen, so readouts rank as improvements and
+    /// one is promoted; on the full corpus every candidate equals the
+    /// baseline, so nothing wins and the incumbent stays put.
+    struct ScreenHonestFullFlatScorer(LocalMseScorer);
+
+    impl crate::scorer::DirectoryScorer for ScreenHonestFullFlatScorer {
+        fn identity(&self) -> String {
+            self.0.identity()
+        }
+
+        fn score_directory(
+            &self,
+            creature_dir: &std::path::Path,
+            training_dir: &std::path::Path,
+            mode: crate::scorer::ScorerMode,
+        ) -> Result<
+            std::collections::BTreeMap<String, crate::scorer::ScoreResult>,
+            crate::scorer::ScorerError,
+        > {
+            match mode {
+                crate::scorer::ScorerMode::Full => NoBetterScorer(LocalMseScorer::new())
+                    .score_directory(creature_dir, training_dir, mode),
+                _ => self.0.score_directory(creature_dir, training_dir, mode),
+            }
+        }
+    }
+
+    /// Issue #158 — one readout scored on the full corpus does not spend the
+    /// pass while another from the same iteration was dropped by the legacy
+    /// screen: the next iteration, on the same incumbent, offers it again.
+    #[test]
+    fn a_readout_dropped_by_the_screen_is_offered_again() {
+        let (_tmp, mut cfg, _) = readout_fixture_with(true);
+        cfg.max_iterations = Some(2);
+        cfg.ranking_mode = RankingMode::Legacy;
+        cfg.screen_sample_rate = Some(0.5);
+        cfg.promote_count = 1;
+        cfg.explore_quota = 0;
+        let r = run_forests(
+            &cfg,
+            &ScreenHonestFullFlatScorer(LocalMseScorer::new()),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let mut experiments = experiments_of(&r);
+        experiments.sort_by_key(|e| e.iteration);
+        assert_eq!(experiments.len(), 2, "two experiments ran");
+        assert!(
+            experiments.iter().all(|e| e.winner.is_none()),
+            "nothing wins, so the incumbent never changes"
+        );
+        let readouts = |e: &ExperimentRecord| {
+            e.candidates
+                .iter()
+                .filter(|c| c.strategy == "readout")
+                .map(|c| c.full_score.is_some())
+                .collect::<Vec<bool>>()
+        };
+        let first = readouts(&experiments[0]);
+        assert_eq!(first.len(), 2, "chain and pairs candidates: {first:?}");
+        assert_eq!(
+            first.iter().filter(|full| **full).count(),
+            1,
+            "exactly one readout reaches the full corpus: {first:?}"
+        );
+        assert_eq!(
+            readouts(&experiments[1]).len(),
+            2,
+            "the pass reruns on the same incumbent"
+        );
     }
 
     /// Issue #137 — the schedule: with no refit tag, or another corpus's, the
