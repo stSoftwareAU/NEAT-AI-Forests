@@ -1290,12 +1290,20 @@ pub fn run_forests(
         if let Some(v) = &outcome.veto {
             log::warn(v);
         }
-        // Spent only when the full-corpus call scored every readout candidate
-        // from this iteration: one dropped by the legacy screen means the
-        // pass has not been judged, so it reruns next iteration (Issue #158).
-        if let Some(full) = &outcome.full
+        // Exact ranking scores the entire cohort on the full corpus; its
+        // standalone verification scores at most one candidate. Ranking is
+        // sufficient to spend the pass, never to accept a winner. In legacy
+        // mode every readout must survive the screen and be fully scored.
+        // Scorer failures and baseline vetoes must not spend it (Issue #158).
+        let readout_scores = outcome
+            .ranking
+            .as_ref()
+            .map(|ranking| &ranking.scores)
+            .or_else(|| outcome.full.as_ref().map(|full| &full.scores));
+        if outcome.veto.is_none()
+            && let Some(scores) = readout_scores
             && !readout_ids.is_empty()
-            && readout_ids.iter().all(|id| full.scores.contains_key(id))
+            && readout_ids.iter().all(|id| scores.contains_key(id))
         {
             readout_ran_on[output] = Some(readout_ran_checksum.clone());
         }
@@ -2996,6 +3004,57 @@ pub(crate) mod tests {
         assert!(offered(&experiments[0]) > 0, "first experiment offers it");
         for e in &experiments[1..] {
             assert_eq!(offered(e), 0, "iteration {} offers no readout", e.iteration);
+        }
+    }
+
+    #[test]
+    fn exact_readout_rejections_spend_the_pass_on_the_same_incumbent() {
+        for below_threshold in [true, false] {
+            let (_tmp, mut cfg, _) = readout_fixture_with(true);
+            cfg.max_iterations = Some(2);
+            cfg.ranking_mode = RankingMode::Exact;
+            let verification = if below_threshold {
+                cfg.min_improvement = 1.0;
+                Verification::Normal
+            } else {
+                Verification::Regression
+            };
+            let scorer = CohortScorer {
+                verification,
+                ..Default::default()
+            };
+            let r = run_forests(&cfg, &scorer, &CancelToken::new()).unwrap();
+            assert_eq!(r.acceptances, 0);
+            let mut experiments = experiments_of(&r);
+            experiments.sort_by_key(|e| e.iteration);
+            assert_eq!(experiments.len(), 2);
+            assert_eq!(scorer.cohorts.get(), 2);
+            assert_eq!(
+                experiments[0].incumbent_checksum,
+                experiments[1].incumbent_checksum
+            );
+            let first: Vec<_> = experiments[0]
+                .candidates
+                .iter()
+                .filter(|c| c.strategy == "readout")
+                .collect();
+            assert_eq!(first.len(), 2, "chain and pairs candidates");
+            assert!(first.iter().all(|c| c.exact_score.is_some()));
+            assert_eq!(
+                experiments[0]
+                    .candidates
+                    .iter()
+                    .filter(|c| c.full_score.is_some())
+                    .count(),
+                usize::from(!below_threshold)
+            );
+            assert!(
+                experiments[1]
+                    .candidates
+                    .iter()
+                    .all(|c| c.strategy != "readout"),
+                "a fully ranked, rejected readout must not be offered again"
+            );
         }
     }
 
