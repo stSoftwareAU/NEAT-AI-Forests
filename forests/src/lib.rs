@@ -53,6 +53,7 @@ pub mod meta;
 pub mod oblique;
 pub mod patch;
 pub mod promote;
+pub mod readout;
 pub mod refine;
 pub mod refit;
 pub mod report;

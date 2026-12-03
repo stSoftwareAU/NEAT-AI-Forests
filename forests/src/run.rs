@@ -2777,7 +2777,18 @@ pub(crate) mod tests {
     /// to recover.
     fn readout_fixture() -> (tempfile::TempDir, ForestsConfig, neat_core::CreatureExport) {
         let (tmp, mut cfg) = fixture();
-        let original = crate::graft::fixtures::min_clamped_if_creature(4);
+        let mut original = crate::graft::fixtures::min_clamped_if_creature(4);
+        // Production creatures keep their synapses in canonical (from, to)
+        // order, which the fixture does not.
+        let rank = |uuid: &str| match uuid {
+            "body-if" => 4,
+            "clamp-0" => 5,
+            "output-0" => 6,
+            other => other.trim_start_matches("input-").parse().unwrap(),
+        };
+        original
+            .synapses
+            .sort_by_key(|s| (rank(&s.from_uuid), rank(&s.to_uuid)));
         let mut target = original.clone();
         for s in target.synapses.iter_mut() {
             match (s.from_uuid.as_str(), s.to_uuid.as_str()) {
@@ -2833,7 +2844,9 @@ pub(crate) mod tests {
 
     #[test]
     fn the_loop_offers_and_accepts_a_readout_refit() {
-        let (_tmp, cfg, original) = readout_fixture();
+        let (_tmp, mut cfg, original) = readout_fixture();
+        // One iteration: the readout is the winner before any graft grows the shape.
+        cfg.max_iterations = Some(1);
         let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
         let experiments = experiments_of(&r);
         assert!(

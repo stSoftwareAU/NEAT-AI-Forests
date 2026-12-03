@@ -1,0 +1,1166 @@
+//! The readout pass (Issue #158): refit the `MINIMUM` clamp chain, and equal
+//! `IF` pairs, before grafting.
+//!
+//! Production prediction is a chain of two-input untyped `MINIMUM` clamps of
+//! one input (`input-183`) and one `IF` activation.
+//! [`crate::graft::resolve_anchor`] walks past those clamps to the `IF`, and
+//! the leaf refit zeroes the rows where a clamp binds, so nothing ever retunes
+//! the chain's own weights and biases. This pass does. It also takes one
+//! shared step on equal positive/negative `IF` pairs (the same source feeding
+//! the `IF` with the same weight on both branches), which moves the `IF`
+//! output by the same amount whichever branch fires.
+//!
+//! The pass only overwrites existing weights and biases: no neuron or synapse
+//! is added, removed or reordered. Every candidate is judged by the run's
+//! ordinary full-corpus scorer gate, like a refit; the least-squares work here
+//! only proposes.
+//!
+//! The chain is fitted against a cached `(x, z, y)` triple per row (the
+//! clamped input, the `IF` activation and the target) with a nested-min
+//! formula that is first checked, row by row, to reproduce the compiled
+//! network exactly. A single mismatch (for example a `NaN` input, which the
+//! network's `MINIMUM` skips) skips the pass rather than fitting a model that
+//! disagrees with the network.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use neat_core::training_data::TrainingDataConfig;
+use neat_core::{CreatureExport, SquashType, apply_limit_range, compile_creature};
+
+use crate::candidates::Candidate;
+use crate::corpus::for_each_chunk;
+use crate::graft::{gate_candidate, output_uuid, resolve_anchor};
+use crate::patch::{Node, Patch, Provenance};
+
+/// Default records the readout pass fits on (`0` = the whole corpus).
+pub const DEFAULT_READOUT_RECORDS: u64 = 0;
+
+/// Strategy label carried by every readout candidate's placeholder patch.
+pub const READOUT_STRATEGY: &str = "readout";
+
+/// The bound this pass keeps every weight and bias inside. Validation only
+/// demands finite values; a fit that runs away is pulled back to here.
+pub const WEIGHT_LIMIT: f64 = 1e6;
+
+/// Most `MINIMUM` links the chain walk follows.
+const MAX_LINKS: usize = 8;
+
+/// Controls for one readout pass.
+#[derive(Debug, Clone)]
+pub struct ReadoutControls {
+    /// Corpus rows fitted on (stride-sampled; 0 = all).
+    pub records: u64,
+    /// Worker threads for the corpus scans.
+    pub threads: usize,
+    /// Levenberg-Marquardt outer iteration cap.
+    pub max_iterations: usize,
+}
+
+/// What a readout pass looked at.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReadoutSummary {
+    /// Links in the `MINIMUM` chain.
+    pub links: usize,
+    /// Equal positive/negative `IF` pairs found.
+    pub pairs: usize,
+    /// Rows fitted on.
+    pub rows: usize,
+    /// Why the pass did nothing, if it did nothing.
+    pub skipped: Option<String>,
+    /// Sum of squared errors of the incumbent on the rows.
+    pub sse_before: f64,
+    /// Sum of squared errors after the chain refit.
+    pub sse_chain: Option<f64>,
+    /// Sum of squared errors after the pair step and a second chain refit.
+    pub sse_pairs: Option<f64>,
+}
+
+/// What [`readout_candidates`] returns.
+#[derive(Debug, Clone)]
+pub struct ReadoutBatch {
+    /// Candidates that cleared the gate.
+    pub candidates: Vec<Candidate>,
+    /// `(id, reason)` for each one that did not.
+    pub discarded: Vec<(String, String)>,
+    /// What the pass looked at.
+    pub summary: ReadoutSummary,
+}
+
+/// One `MINIMUM` link of the chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainLink {
+    /// Index of the link's neuron in `creature.neurons`.
+    pub neuron: usize,
+    /// Index of the synapse carrying the clamped input into the link.
+    pub input_synapse: usize,
+    /// Index of the synapse carrying the inner neuron into the link.
+    pub inner_synapse: usize,
+}
+
+/// The `MINIMUM` readout chain between an output and its `IF`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadoutChain {
+    /// The clamped input `k` (`input-k`).
+    pub input: usize,
+    /// Links, innermost first; the last is the output neuron.
+    pub links: Vec<ChainLink>,
+    /// Index of the `IF` neuron in `creature.neurons`.
+    pub if_neuron: usize,
+    /// `true` when the `IF` feeds nothing but the innermost link.
+    pub if_feeds_chain_only: bool,
+}
+
+/// `true` for a candidate [`readout_candidates`] built.
+pub fn is_readout(candidate: &Candidate) -> bool {
+    is_readout_patch(&candidate.patch)
+}
+
+/// `true` for the placeholder patch a readout candidate carries.
+pub fn is_readout_patch(patch: &Patch) -> bool {
+    matches!(patch.root, Node::Leaf { .. }) && patch.provenance.strategy == READOUT_STRATEGY
+}
+
+fn squash_of(creature: &CreatureExport, neuron: usize) -> Option<SquashType> {
+    let name = creature.neurons[neuron]
+        .squash
+        .as_deref()
+        .unwrap_or("IDENTITY");
+    neat_core::parse_squash_name(name).ok()
+}
+
+/// The `input-k` index a uuid names, when it is a creature input rather than a
+/// neuron.
+fn input_index(creature: &CreatureExport, uuid: &str) -> Option<usize> {
+    let k: usize = uuid.strip_prefix("input-")?.parse().ok()?;
+    (k < creature.input && !creature.neurons.iter().any(|n| n.uuid == uuid)).then_some(k)
+}
+
+/// Find the `MINIMUM` chain that ends at `output` and the `IF` it reads.
+pub fn find_chain(creature: &CreatureExport, output: usize) -> Option<ReadoutChain> {
+    let out_uuid = output_uuid(creature, output).ok()?;
+    let index: HashMap<&str, usize> = creature
+        .neurons
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.uuid.as_str(), i))
+        .collect();
+    let mut outer_first: Vec<ChainLink> = Vec::new();
+    let mut input: Option<usize> = None;
+    let mut if_neuron = None;
+    let mut current = *index.get(out_uuid.as_str())?;
+    for depth in 0..MAX_LINKS {
+        if squash_of(creature, current)? != SquashType::Minimum {
+            return None;
+        }
+        let uuid = creature.neurons[current].uuid.as_str();
+        if depth > 0
+            && creature
+                .synapses
+                .iter()
+                .filter(|s| s.from_uuid == uuid)
+                .count()
+                != 1
+        {
+            return None;
+        }
+        let inward: Vec<(usize, &neat_core::SynapseExport)> = creature
+            .synapses
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.to_uuid == uuid)
+            .collect();
+        if inward.len() != 2 || inward.iter().any(|(_, s)| s.synapse_type.is_some()) {
+            return None;
+        }
+        let from_input: Vec<_> = inward
+            .iter()
+            .filter_map(|&(i, s)| input_index(creature, &s.from_uuid).map(|k| (i, k)))
+            .collect();
+        let [(input_synapse, k)] = from_input[..] else {
+            return None;
+        };
+        if *input.get_or_insert(k) != k {
+            return None;
+        }
+        let (inner_synapse, inner_edge) = *inward.iter().find(|(i, _)| *i != input_synapse)?;
+        let inner = *index.get(inner_edge.from_uuid.as_str())?;
+        if creature.neurons[inner].neuron_type == "constant" {
+            return None;
+        }
+        outer_first.push(ChainLink {
+            neuron: current,
+            input_synapse,
+            inner_synapse,
+        });
+        match squash_of(creature, inner)? {
+            SquashType::Minimum => current = inner,
+            SquashType::If => {
+                if_neuron = Some(inner);
+                break;
+            }
+            _ => return None,
+        }
+    }
+    let if_neuron = if_neuron?;
+    let anchor = resolve_anchor(creature, &out_uuid).ok()?;
+    if anchor.uuid != creature.neurons[if_neuron].uuid {
+        return None;
+    }
+    let if_uuid = creature.neurons[if_neuron].uuid.as_str();
+    let if_feeds_chain_only = creature
+        .synapses
+        .iter()
+        .filter(|s| s.from_uuid == if_uuid)
+        .count()
+        == 1;
+    outer_first.reverse();
+    Some(ReadoutChain {
+        input: input?,
+        links: outer_first,
+        if_neuron,
+        if_feeds_chain_only,
+    })
+}
+
+/// Chain parameters `[a, b, c]` per link, innermost first: the input synapse's
+/// weight, the inner synapse's weight and the link neuron's bias.
+fn read_theta(creature: &CreatureExport, chain: &ReadoutChain) -> Vec<f64> {
+    chain
+        .links
+        .iter()
+        .flat_map(|l| {
+            [
+                creature.synapses[l.input_synapse].weight,
+                creature.synapses[l.inner_synapse].weight,
+                creature.neurons[l.neuron].bias,
+            ]
+        })
+        .collect()
+}
+
+fn write_theta(creature: &mut CreatureExport, chain: &ReadoutChain, theta: &[f64]) {
+    for (k, l) in chain.links.iter().enumerate() {
+        creature.synapses[l.input_synapse].weight = theta[3 * k];
+        creature.synapses[l.inner_synapse].weight = theta[3 * k + 1];
+        creature.neurons[l.neuron].bias = theta[3 * k + 2];
+    }
+}
+
+fn to_f32(theta: &[f64]) -> Vec<f32> {
+    theta.iter().map(|&v| v as f32).collect()
+}
+
+/// The chain as the network computes it: per link, the smaller of
+/// `x·a` and `m·b`, plus the bias, limited to the `MINIMUM` range.
+///
+/// A `NaN` `x` is deliberately not reproduced (the network's `MINIMUM` skips
+/// a `NaN` term); the exactness check refuses such corpora.
+fn chain_eval(theta32: &[f32], x: f32, z: f32) -> f32 {
+    let mut m = z;
+    for p in theta32.chunks(3) {
+        let u = x * p[0];
+        let v = m * p[1];
+        let lo = if v < u { v } else { u };
+        m = apply_limit_range(SquashType::Minimum, lo + p[2]);
+    }
+    m
+}
+
+/// [`chain_eval`] with `∂f/∂θ` written into `grad` and `∂f/∂z` returned.
+fn chain_forward_into(theta: &[f64], x: f32, z: f32, grad: &mut [f64]) -> (f32, f64) {
+    grad.iter_mut().for_each(|g| *g = 0.0);
+    let mut m = z;
+    let mut dz = 1.0f64;
+    for (k, p) in theta.chunks(3).enumerate() {
+        let (a, b, c) = (p[0] as f32, p[1] as f32, p[2] as f32);
+        let u = x * a;
+        let v = m * b;
+        if v < u {
+            for g in grad.iter_mut() {
+                *g *= p[1];
+            }
+            grad[3 * k + 1] = f64::from(m);
+            dz *= p[1];
+        } else {
+            grad.iter_mut().for_each(|g| *g = 0.0);
+            grad[3 * k] = f64::from(x);
+            dz = 0.0;
+        }
+        grad[3 * k + 2] = 1.0;
+        let lo = if v < u { v } else { u };
+        m = apply_limit_range(SquashType::Minimum, lo + c);
+    }
+    (m, dz)
+}
+
+/// The chain's value and its derivatives with respect to every parameter and
+/// to the `IF` activation `z`.
+#[cfg(test)]
+fn chain_forward(theta: &[f64], x: f32, z: f32) -> (f32, Vec<f64>, f64) {
+    let mut grad = vec![0.0; theta.len()];
+    let (f, dz) = chain_forward_into(theta, x, z, &mut grad);
+    (f, grad, dz)
+}
+
+fn sse(theta: &[f64], x: &[f32], z: &[f32], y: &[f32]) -> f64 {
+    let t = to_f32(theta);
+    x.iter()
+        .zip(z)
+        .zip(y)
+        .map(|((&x, &z), &y)| {
+            let e = f64::from(y) - f64::from(chain_eval(&t, x, z));
+            e * e
+        })
+        .sum()
+}
+
+/// Keep a weight finite, inside [`WEIGHT_LIMIT`] and never exactly zero as the
+/// network reads it (a zero weight would make the synapse inert and the
+/// derivative blind to it).
+fn project(new: f64, prev: f64) -> f64 {
+    if !new.is_finite() {
+        return prev;
+    }
+    let w = new.clamp(-WEIGHT_LIMIT, WEIGHT_LIMIT);
+    if (w as f32) == 0.0 {
+        if prev < 0.0 { -1e-6 } else { 1e-6 }
+    } else {
+        w
+    }
+}
+
+fn project_bias(new: f64, prev: f64) -> f64 {
+    if new.is_finite() {
+        new.clamp(-WEIGHT_LIMIT, WEIGHT_LIMIT)
+    } else {
+        prev
+    }
+}
+
+fn project_theta(new: &[f64], prev: &[f64]) -> Vec<f64> {
+    new.iter()
+        .zip(prev)
+        .enumerate()
+        .map(|(i, (&n, &p))| {
+            if i % 3 == 2 {
+                project_bias(n, p)
+            } else {
+                project(n, p)
+            }
+        })
+        .collect()
+}
+
+/// Solve `A δ = b` by Gaussian elimination with partial pivoting.
+fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+        if a[pivot][col].abs() < 1e-300 || !a[pivot][col].is_finite() {
+            return None;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        for row in col + 1..n {
+            let f = a[row][col] / a[col][col];
+            if f != 0.0 {
+                let pivot_row = a[col].clone();
+                for (target, p) in a[row].iter_mut().zip(&pivot_row).skip(col) {
+                    *target -= f * p;
+                }
+                b[row] -= f * b[col];
+            }
+        }
+    }
+    let mut x = vec![0.0; n];
+    for row in (0..n).rev() {
+        let tail: f64 = (row + 1..n).map(|k| a[row][k] * x[k]).sum();
+        x[row] = (b[row] - tail) / a[row][row];
+    }
+    x.iter().all(|v| v.is_finite()).then_some(x)
+}
+
+/// Levenberg-Marquardt on the chain's SSE. A step is kept only when the exact
+/// SSE falls.
+fn fit_chain(theta0: &[f64], x: &[f32], z: &[f32], y: &[f32], max_iterations: usize) -> Vec<f64> {
+    let p = theta0.len();
+    let mut theta = theta0.to_vec();
+    let mut current = sse(&theta, x, z, y);
+    let mut lambda = 1e-3f64;
+    let mut grad = vec![0.0; p];
+    for _ in 0..max_iterations {
+        if current.is_nan() || current <= 0.0 || !current.is_finite() {
+            break;
+        }
+        let mut jtj = vec![vec![0.0; p]; p];
+        let mut jtr = vec![0.0; p];
+        for ((&x, &z), &y) in x.iter().zip(z).zip(y) {
+            let (f, _) = chain_forward_into(&theta, x, z, &mut grad);
+            let r = f64::from(y) - f64::from(f);
+            for i in 0..p {
+                if grad[i] == 0.0 {
+                    continue;
+                }
+                jtr[i] += grad[i] * r;
+                for j in 0..p {
+                    jtj[i][j] += grad[i] * grad[j];
+                }
+            }
+        }
+        let max_diag = (0..p).map(|i| jtj[i][i]).fold(0.0, f64::max).max(1e-12);
+        let mut improved = None;
+        while lambda <= 1e12 {
+            let mut a = jtj.clone();
+            for i in 0..p {
+                a[i][i] += lambda * jtj[i][i] + 1e-12 * max_diag;
+            }
+            if let Some(delta) = solve_dense(a, jtr.clone()) {
+                let stepped: Vec<f64> = theta.iter().zip(&delta).map(|(t, d)| t + d).collect();
+                let cand = project_theta(&stepped, &theta);
+                let s = sse(&cand, x, z, y);
+                if s < current {
+                    improved = Some((cand, s));
+                    break;
+                }
+            }
+            lambda *= 10.0;
+        }
+        let Some((cand, s)) = improved else { break };
+        let relative = (current - s) / current;
+        theta = cand;
+        current = s;
+        lambda = (lambda / 10.0).max(1e-12);
+        if relative < 1e-12 {
+            break;
+        }
+    }
+    theta
+}
+
+/// Stream the corpus and hand `on_rows` the kept rows of each chunk: for every
+/// kept record, the activations at `columns` followed by the target for
+/// `output`. Returns the number of kept rows.
+#[allow(clippy::too_many_arguments)]
+fn scan<F>(
+    creature: &CreatureExport,
+    output: usize,
+    training_dir: &Path,
+    chunk_records: usize,
+    threads: usize,
+    stride: usize,
+    columns: &[usize],
+    mut on_rows: F,
+) -> Result<usize, String>
+where
+    F: FnMut(usize, &[f32]) -> Result<(), String>,
+{
+    let template = compile_creature(creature).map_err(|e| e.to_string())?;
+    let config = TrainingDataConfig::new(creature.input, creature.output);
+    let (inputs, outputs) = (creature.input, creature.output);
+    let width = columns.len() + 1;
+    let stride = stride.max(1);
+    let threads = threads.max(1);
+    let mut kept_total = 0usize;
+    for_each_chunk(training_dir, &config, chunk_records, |chunk| {
+        let first = chunk.first_index as usize;
+        let kept: Vec<usize> = (0..chunk.records)
+            .filter(|r| (first + r).is_multiple_of(stride))
+            .collect();
+        if kept.is_empty() {
+            return Ok(());
+        }
+        let mut rows = vec![0f32; kept.len() * width];
+        let per = kept.len().div_ceil(threads).max(1);
+        let (chunk_inputs, chunk_targets) = (chunk.inputs, chunk.targets);
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (t, part) in rows.chunks_mut(per * width).enumerate() {
+                let mine = &kept[t * per..];
+                let mut net = template.clone();
+                handles.push(scope.spawn(move || {
+                    for (slot, &r) in part.chunks_mut(width).zip(mine) {
+                        net.activate(&chunk_inputs[r * inputs..(r + 1) * inputs], outputs);
+                        let acts = net.activations();
+                        for (c, &col) in columns.iter().enumerate() {
+                            slot[c] = acts[col];
+                        }
+                        slot[width - 1] = chunk_targets[r * outputs + output];
+                    }
+                }));
+            }
+            for h in handles {
+                h.join()
+                    .map_err(|_| "readout worker panicked".to_string())?;
+            }
+            Ok::<(), String>(())
+        })?;
+        on_rows(kept_total, &rows)?;
+        kept_total += kept.len();
+        Ok(())
+    })?;
+    Ok(kept_total)
+}
+
+/// An `IF` source that feeds both branches with the same weight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EqualPair {
+    /// Activation index of the source.
+    source: usize,
+    /// Synapse index of the positive-branch edge.
+    positive: usize,
+    /// Synapse index of the negative-branch edge.
+    negative: usize,
+}
+
+fn equal_pairs(creature: &CreatureExport, if_neuron: usize) -> Vec<EqualPair> {
+    let if_uuid = creature.neurons[if_neuron].uuid.as_str();
+    let mut used: Vec<usize> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut pairs = Vec::new();
+    for (pi, p) in creature.synapses.iter().enumerate() {
+        if p.to_uuid != if_uuid || p.synapse_type.as_deref() != Some("positive") || p.weight == 0.0
+        {
+            continue;
+        }
+        if seen.contains(&p.from_uuid.as_str()) {
+            continue;
+        }
+        let Some(ni) = creature.synapses.iter().enumerate().find_map(|(ni, n)| {
+            (n.to_uuid == if_uuid
+                && n.synapse_type.as_deref() == Some("negative")
+                && n.from_uuid == p.from_uuid
+                && n.weight == p.weight
+                && !used.contains(&ni))
+            .then_some(ni)
+        }) else {
+            continue;
+        };
+        let source = match input_index(creature, &p.from_uuid) {
+            Some(k) => k,
+            None => match creature.neurons.iter().position(|n| n.uuid == p.from_uuid) {
+                Some(pos) => creature.input + pos,
+                None => continue,
+            },
+        };
+        used.push(ni);
+        seen.push(p.from_uuid.as_str());
+        pairs.push(EqualPair {
+            source,
+            positive: pi,
+            negative: ni,
+        });
+    }
+    pairs
+}
+
+fn placeholder(
+    creature: CreatureExport,
+    id: String,
+    output: usize,
+    checksum: &str,
+    gain: f64,
+    rows: usize,
+    notes: Vec<String>,
+) -> Candidate {
+    Candidate {
+        id,
+        patch: Patch::new(
+            output,
+            Node::leaf(0.0),
+            Provenance {
+                strategy: READOUT_STRATEGY.into(),
+                backend: "cpu-lm".into(),
+                predicted_gain: gain,
+                affected_records: rows as u64,
+                search_records: rows as u64,
+                incumbent_checksum: checksum.to_string(),
+                seed: None,
+                notes,
+            },
+        ),
+        combo: Vec::new(),
+        creature,
+        added_uuids: vec![Vec::new()],
+    }
+}
+
+fn short_id(text: String) -> String {
+    crate::incumbent::sha256_hex(text.as_bytes())[..16].to_string()
+}
+
+fn skipped(mut summary: ReadoutSummary, why: String) -> ReadoutBatch {
+    summary.skipped = Some(why);
+    ReadoutBatch {
+        candidates: Vec::new(),
+        discarded: Vec::new(),
+        summary,
+    }
+}
+
+/// Readout candidates for `output`: a refit of the `MINIMUM` chain's weights
+/// and biases and, where equal `IF` pairs exist, a shared step on them.
+///
+/// Like a refit, a candidate carries a placeholder patch (a bare leaf whose
+/// provenance says `readout`); it is journalled and judged like any other
+/// candidate but never carried forward or replayed.
+///
+/// # Errors
+///
+/// A corpus read or compile failure. Candidates the gate refuses are returned
+/// as discards.
+#[allow(clippy::too_many_arguments)]
+pub fn readout_candidates(
+    creature: &CreatureExport,
+    checksum: &str,
+    output: usize,
+    training_dir: &Path,
+    chunk_records: usize,
+    record_count: u64,
+    controls: &ReadoutControls,
+    corpus_identity: &str,
+) -> Result<ReadoutBatch, String> {
+    let mut summary = ReadoutSummary::default();
+    let Some(chain) = find_chain(creature, output) else {
+        return Ok(skipped(
+            summary,
+            format!("no MINIMUM readout chain on output {output}"),
+        ));
+    };
+    let k = chain.links.len();
+    summary.links = k;
+    let pairs = equal_pairs(creature, chain.if_neuron);
+    summary.pairs = pairs.len();
+    let stride = if controls.records == 0 || controls.records >= record_count {
+        1
+    } else {
+        record_count.div_ceil(controls.records) as usize
+    };
+    let n_neurons = creature.neurons.len();
+    let out_column = creature.input + n_neurons - creature.output + output;
+    let theta0 = read_theta(creature, &chain);
+    let theta0_32 = to_f32(&theta0);
+
+    // Pass 1: cache (x, z, y) and check the formula against the network.
+    let (mut xs, mut zs, mut ys) = (Vec::new(), Vec::new(), Vec::new());
+    let mut max_error = 0.0f64;
+    let mut mismatch = false;
+    let columns = [chain.input, creature.input + chain.if_neuron, out_column];
+    let rows = scan(
+        creature,
+        output,
+        training_dir,
+        chunk_records,
+        controls.threads,
+        stride,
+        &columns,
+        |_, block| {
+            for r in block.chunks(4) {
+                let (x, z, net_out, y) = (r[0], r[1], r[2], r[3]);
+                let ours = chain_eval(&theta0_32, x, z);
+                if x.is_nan() || z.is_nan() || ours.is_nan() || net_out.is_nan() || ours != net_out
+                {
+                    mismatch = true;
+                    let d = f64::from((ours - net_out).abs());
+                    max_error = max_error.max(if d.is_nan() { f64::INFINITY } else { d });
+                }
+                xs.push(x);
+                zs.push(z);
+                ys.push(y);
+            }
+            Ok(())
+        },
+    )?;
+    summary.rows = rows;
+    if rows == 0 {
+        return Ok(skipped(summary, "the corpus has no rows".into()));
+    }
+    if mismatch {
+        return Ok(skipped(
+            summary,
+            format!(
+                "the nested-min formula does not match the compiled network (max abs error {max_error}); pass skipped"
+            ),
+        ));
+    }
+    let sse0 = sse(&theta0, &xs, &zs, &ys);
+    summary.sse_before = sse0;
+    if !sse0.is_finite() {
+        return Ok(skipped(
+            summary,
+            "the incumbent's error is not finite".into(),
+        ));
+    }
+
+    let mut candidates = Vec::new();
+    let mut discarded = Vec::new();
+
+    // Chain refit.
+    let theta1 = fit_chain(&theta0, &xs, &zs, &ys, controls.max_iterations);
+    let sse1 = sse(&theta1, &xs, &zs, &ys);
+    summary.sse_chain = Some(sse1);
+    if sse1 < sse0 {
+        let mut c = creature.clone();
+        write_theta(&mut c, &chain, &theta1);
+        let id = short_id(format!(
+            "{checksum}|{output}|{corpus_identity}|chain|{theta1:?}"
+        ));
+        match gate_candidate(&c) {
+            Ok(()) => candidates.push(placeholder(
+                c,
+                id,
+                output,
+                checksum,
+                sse0 - sse1,
+                rows,
+                vec![
+                    "step=chain".into(),
+                    format!("links={k}"),
+                    format!("rows={rows}"),
+                    format!("corpus={corpus_identity}"),
+                ],
+            )),
+            Err(e) => discarded.push((format!("{id} (readout chain)"), e.to_string())),
+        }
+    }
+
+    // Shared step on equal IF pairs.
+    if chain.if_feeds_chain_only && !pairs.is_empty() {
+        let p = theta1.len();
+        let mut grad = vec![0.0; p];
+        let mut w = Vec::with_capacity(rows);
+        let mut dzs = Vec::with_capacity(rows);
+        for ((&x, &z), &y) in xs.iter().zip(&zs).zip(&ys) {
+            let (f, dz) = chain_forward_into(&theta1, x, z, &mut grad);
+            w.push((f64::from(y) - f64::from(f)) * dz);
+            dzs.push(dz);
+        }
+        let sources: Vec<usize> = pairs.iter().map(|q| q.source).collect();
+        let mut g = vec![0.0f64; pairs.len()];
+        scan(
+            creature,
+            output,
+            training_dir,
+            chunk_records,
+            controls.threads,
+            stride,
+            &sources,
+            |first, block| {
+                for (j, r) in block.chunks_exact(sources.len() + 1).enumerate() {
+                    for (s, gs) in g.iter_mut().enumerate() {
+                        *gs -= 2.0 * w[first + j] * f64::from(r[s]);
+                    }
+                }
+                Ok(())
+            },
+        )?;
+        let mut q = vec![0.0f64; rows];
+        scan(
+            creature,
+            output,
+            training_dir,
+            chunk_records,
+            controls.threads,
+            stride,
+            &sources,
+            |first, block| {
+                for (j, r) in block.chunks_exact(sources.len() + 1).enumerate() {
+                    q[first + j] = g
+                        .iter()
+                        .enumerate()
+                        .map(|(s, gs)| gs * f64::from(r[s]))
+                        .sum();
+                }
+                Ok(())
+            },
+        )?;
+        let g2: f64 = g.iter().map(|v| v * v).sum();
+        let curvature: f64 = dzs.iter().zip(&q).map(|(d, q)| (d * q) * (d * q)).sum();
+        let eta_star = (g2 / 2.0) / curvature;
+        let mut best: Option<(f64, f64)> = None;
+        if eta_star.is_finite() && eta_star > 0.0 {
+            for m in [0.25, 0.5, 1.0, 2.0] {
+                let eta = eta_star * m;
+                let z2: Vec<f32> = zs
+                    .iter()
+                    .zip(&q)
+                    .map(|(&z, q)| (f64::from(z) - eta * q) as f32)
+                    .collect();
+                let s = sse(&theta1, &xs, &z2, &ys);
+                if s < sse1 && best.is_none_or(|(_, b)| s < b) {
+                    best = Some((eta, s));
+                }
+            }
+        }
+        if let Some((eta, _)) = best {
+            let new_weights: Vec<f64> = pairs
+                .iter()
+                .zip(&g)
+                .map(|(pair, gs)| creature.synapses[pair.positive].weight - eta * gs)
+                .collect();
+            let moved = pairs
+                .iter()
+                .zip(&new_weights)
+                .any(|(pair, &w)| project(w, creature.synapses[pair.positive].weight) != w);
+            let id = short_id(format!(
+                "{checksum}|{output}|{corpus_identity}|pairs|{eta}|{new_weights:?}"
+            ));
+            if moved {
+                discarded.push((
+                    format!("{id} (readout pairs)"),
+                    "the shared step left the weight bounds or reached zero".into(),
+                ));
+            } else {
+                let z2: Vec<f32> = zs
+                    .iter()
+                    .zip(&q)
+                    .map(|(&z, q)| (f64::from(z) - eta * q) as f32)
+                    .collect();
+                let theta2 = fit_chain(&theta1, &xs, &z2, &ys, controls.max_iterations);
+                let sse2 = sse(&theta2, &xs, &z2, &ys);
+                summary.sse_pairs = Some(sse2);
+                let mut c = creature.clone();
+                write_theta(&mut c, &chain, &theta2);
+                for (pair, &w) in pairs.iter().zip(&new_weights) {
+                    c.synapses[pair.positive].weight = w;
+                    c.synapses[pair.negative].weight = w;
+                }
+                let id = short_id(format!(
+                    "{checksum}|{output}|{corpus_identity}|pairs|{theta2:?}|{new_weights:?}"
+                ));
+                match gate_candidate(&c) {
+                    Ok(()) => candidates.push(placeholder(
+                        c,
+                        id,
+                        output,
+                        checksum,
+                        sse0 - sse2,
+                        rows,
+                        vec![
+                            "step=pairs".into(),
+                            format!("pairs={}", pairs.len()),
+                            format!("eta={eta}"),
+                            format!("links={k}"),
+                            format!("rows={rows}"),
+                            format!("corpus={corpus_identity}"),
+                        ],
+                    )),
+                    Err(e) => discarded.push((format!("{id} (readout pairs)"), e.to_string())),
+                }
+            }
+        }
+    }
+    Ok(ReadoutBatch {
+        candidates,
+        discarded,
+        summary,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::corpus::write_bin_file;
+    use crate::graft::fixtures::{identity_creature, if_output_creature, min_clamped_if_creature};
+
+    fn controls() -> ReadoutControls {
+        ReadoutControls {
+            records: 0,
+            threads: 2,
+            max_iterations: 100,
+        }
+    }
+
+    fn inputs(n: usize) -> Vec<Vec<f32>> {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        (0..n)
+            .map(|_| {
+                (0..4)
+                    .map(|i| {
+                        seed = seed
+                            .wrapping_mul(6364136223846793005)
+                            .wrapping_add(1442695040888963407);
+                        let u = ((seed >> 40) as f32) / (1u64 << 24) as f32;
+                        if i == 3 { u * 3.0 - 1.5 } else { u * 2.0 - 1.0 }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn outputs_of(creature: &CreatureExport, x: &[Vec<f32>]) -> Vec<f32> {
+        let mut net = compile_creature(creature).unwrap();
+        x.iter().map(|r| net.activate(r, 1)[0]).collect()
+    }
+
+    fn corpus_sse(creature: &CreatureExport, recs: &[(Vec<f32>, Vec<f32>)]) -> f64 {
+        let mut net = compile_creature(creature).unwrap();
+        recs.iter()
+            .map(|(x, y)| {
+                let e = f64::from(y[0]) - f64::from(net.activate(x, 1)[0]);
+                e * e
+            })
+            .sum()
+    }
+
+    type Records = Vec<(Vec<f32>, Vec<f32>)>;
+
+    fn corpus_for(target: &CreatureExport, x: Vec<Vec<f32>>) -> (tempfile::TempDir, Records) {
+        let y = outputs_of(target, &x);
+        let recs: Vec<(Vec<f32>, Vec<f32>)> =
+            x.into_iter().zip(y).map(|(x, y)| (x, vec![y])).collect();
+        let tmp = tempfile::tempdir().unwrap();
+        write_bin_file(&tmp.path().join("0.bin"), &recs).unwrap();
+        (tmp, recs)
+    }
+
+    /// Put the synapses in `(from, to, role)` order, which the validation gate
+    /// demands and the shared fixture does not keep.
+    fn sorted(mut c: CreatureExport) -> CreatureExport {
+        let at = |c: &CreatureExport, uuid: &str| {
+            input_index(c, uuid)
+                .or_else(|| {
+                    c.neurons
+                        .iter()
+                        .position(|n| n.uuid == uuid)
+                        .map(|p| c.input + p)
+                })
+                .unwrap()
+        };
+        let role = |t: &Option<String>| match t.as_deref() {
+            None => 0,
+            Some("condition") => 1,
+            Some("negative") => 2,
+            _ => 3,
+        };
+        let mut keyed: Vec<_> = c
+            .synapses
+            .iter()
+            .map(|s| {
+                (
+                    at(&c, &s.from_uuid),
+                    at(&c, &s.to_uuid),
+                    role(&s.synapse_type),
+                )
+            })
+            .zip(c.synapses.clone())
+            .collect();
+        keyed.sort_by_key(|(k, _)| *k);
+        c.synapses = keyed.into_iter().map(|(_, s)| s).collect();
+        c
+    }
+
+    fn fixture() -> CreatureExport {
+        sorted(min_clamped_if_creature(4))
+    }
+
+    /// Index of the synapse `from -> to` (first, when repeated).
+    fn edge(c: &CreatureExport, from: &str, to: &str) -> usize {
+        c.synapses
+            .iter()
+            .position(|s| s.from_uuid == from && s.to_uuid == to)
+            .unwrap()
+    }
+
+    fn retuned() -> CreatureExport {
+        let mut c = fixture();
+        let i = edge(&c, "input-3", "clamp-0");
+        c.synapses[i].weight = 0.9;
+        let i = edge(&c, "body-if", "clamp-0");
+        c.synapses[i].weight = 0.62;
+        c.neurons[1].bias = 0.03;
+        c.neurons[2].bias = -0.02;
+        c
+    }
+
+    fn with_pair(c: CreatureExport, weight: f64) -> CreatureExport {
+        let mut c = c;
+        let i = edge(&c, "input-1", "body-if");
+        c.synapses[i].weight = weight;
+        let mut dup = c.synapses[i].clone();
+        dup.synapse_type = Some("negative".into());
+        c.synapses.push(dup);
+        sorted(c)
+    }
+
+    fn shape(c: &CreatureExport) -> Vec<(String, String, Option<String>)> {
+        c.synapses
+            .iter()
+            .map(|s| {
+                (
+                    s.from_uuid.clone(),
+                    s.to_uuid.clone(),
+                    s.synapse_type.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn run(c: &CreatureExport, dir: &Path, n: u64) -> ReadoutBatch {
+        readout_candidates(c, "abc", 0, dir, 128, n, &controls(), "corpus").unwrap()
+    }
+
+    #[test]
+    fn find_chain_reads_the_two_clamps_and_the_if() {
+        let chain = find_chain(&fixture(), 0).unwrap();
+        assert_eq!(chain.links.len(), 2);
+        assert_eq!(chain.input, 3);
+        assert_eq!(chain.if_neuron, 0);
+        assert_eq!(chain.links[1].neuron, 2);
+        assert_eq!(chain.links[0].neuron, 1);
+        assert!(chain.if_feeds_chain_only);
+    }
+
+    #[test]
+    fn find_chain_refuses_other_shapes() {
+        assert!(find_chain(&identity_creature(4, 1), 0).is_none());
+        assert!(find_chain(&if_output_creature(4), 0).is_none());
+        let mut typed = fixture();
+        let i = edge(&typed, "input-3", "output-0");
+        typed.synapses[i].synapse_type = Some("positive".into());
+        assert!(find_chain(&typed, 0).is_none());
+        let mut other = fixture();
+        let i = edge(&other, "input-3", "output-0");
+        other.synapses[i].from_uuid = "input-2".into();
+        assert!(find_chain(&other, 0).is_none());
+    }
+
+    #[test]
+    fn the_chain_refit_lowers_the_corpus_error_and_changes_only_values() {
+        let original = fixture();
+        let (tmp, recs) = corpus_for(&retuned(), inputs(400));
+        let batch = run(&original, tmp.path(), 400);
+        assert_eq!(batch.summary.skipped, None, "{:?}", batch.summary);
+        assert!(batch.discarded.is_empty(), "{:?}", batch.discarded);
+        let chain = batch
+            .candidates
+            .iter()
+            .find(|c| c.patch.provenance.notes.contains(&"step=chain".to_string()))
+            .expect("a chain candidate");
+        assert!(is_readout(chain));
+        let c = &chain.creature;
+        assert_eq!(c.neurons.len(), original.neurons.len());
+        assert_eq!(c.synapses.len(), original.synapses.len());
+        assert_eq!(shape(c), shape(&original));
+        let ids = |c: &CreatureExport| c.neurons.iter().map(|n| n.uuid.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(c), ids(&original));
+        for i in 0..3 {
+            assert_eq!(c.synapses[i], original.synapses[i]);
+        }
+        assert_eq!(c.neurons[0], original.neurons[0]);
+        assert_ne!(c.synapses, original.synapses);
+        let (before, after) = (corpus_sse(&original, &recs), corpus_sse(c, &recs));
+        assert!(after < before, "{after} not below {before}");
+        assert!(batch.summary.sse_chain.unwrap() < batch.summary.sse_before);
+        assert_eq!(batch.summary.links, 2);
+    }
+
+    #[test]
+    fn a_nan_input_is_refused_as_a_formula_mismatch() {
+        let original = fixture();
+        let mut x = inputs(100);
+        for r in x.iter_mut().step_by(7) {
+            r[3] = f32::NAN;
+        }
+        let (tmp, _) = corpus_for(&retuned(), x);
+        let batch = run(&original, tmp.path(), 100);
+        assert!(batch.candidates.is_empty());
+        assert!(
+            batch
+                .summary
+                .skipped
+                .as_deref()
+                .unwrap()
+                .contains("does not match"),
+            "{:?}",
+            batch.summary.skipped
+        );
+    }
+
+    #[test]
+    fn no_chain_means_a_skipped_empty_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let batch = run(&identity_creature(4, 1), tmp.path(), 0);
+        assert!(batch.candidates.is_empty());
+        assert!(
+            batch
+                .summary
+                .skipped
+                .unwrap()
+                .contains("no MINIMUM readout chain")
+        );
+    }
+
+    #[test]
+    fn equal_pairs_take_one_shared_step() {
+        let original = with_pair(fixture(), 2.0);
+        let (tmp, recs) = corpus_for(&with_pair(fixture(), 2.6), inputs(400));
+        let batch = run(&original, tmp.path(), 400);
+        assert_eq!(batch.summary.skipped, None);
+        assert_eq!(batch.summary.pairs, 1);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| c.patch.provenance.notes.contains(&"step=pairs".to_string()))
+            .unwrap_or_else(|| panic!("a pairs candidate: {:?}", batch.discarded));
+        let c = &cand.creature;
+        let pair: Vec<f64> = c
+            .synapses
+            .iter()
+            .filter(|s| s.from_uuid == "input-1" && s.to_uuid == "body-if")
+            .map(|s| s.weight)
+            .collect();
+        assert_eq!(pair.len(), 2);
+        assert!(pair[0] == pair[1]);
+        assert!(pair[0] != 2.0);
+        assert_eq!(c.neurons.len(), original.neurons.len());
+        assert_eq!(shape(c), shape(&original));
+        assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
+    }
+
+    #[test]
+    fn project_never_writes_a_zero_weight_or_a_non_finite_one() {
+        assert_eq!(project(0.0, 0.5), 1e-6);
+        assert_eq!(project(0.0, -0.5), -1e-6);
+        assert_eq!(project(0.0, 0.0), 1e-6);
+        assert_eq!(project(1e-50, -0.3), -1e-6);
+        assert_eq!(project(f64::NAN, 0.7), 0.7);
+        assert_eq!(project(f64::INFINITY, 0.7), 0.7);
+        assert_eq!(project(1e9, 1.0), WEIGHT_LIMIT);
+        assert_eq!(project(-1e9, 1.0), -WEIGHT_LIMIT);
+        assert_eq!(project(0.25, 1.0), 0.25);
+    }
+
+    #[test]
+    fn only_a_readout_placeholder_is_a_readout_patch() {
+        let mk = |strategy: &str| {
+            Patch::new(
+                0,
+                Node::leaf(0.0),
+                Provenance {
+                    strategy: strategy.into(),
+                    ..Provenance::default()
+                },
+            )
+        };
+        assert!(is_readout_patch(&mk(READOUT_STRATEGY)));
+        assert!(!is_readout_patch(&mk("refit")));
+    }
+
+    #[test]
+    fn chain_forward_matches_a_finite_difference() {
+        let theta = [0.9, 0.62, 0.03, 1.0, 0.95, -0.02];
+        let (f, grad, dz) = chain_forward(&theta, 0.8, 0.4);
+        let t32 = to_f32(&theta);
+        assert_eq!(f, chain_eval(&t32, 0.8, 0.4));
+        let h = 1e-3;
+        for i in 0..theta.len() {
+            let mut up = theta;
+            up[i] += h;
+            let d = (f64::from(chain_eval(&to_f32(&up), 0.8, 0.4)) - f64::from(f)) / h;
+            assert!((d - grad[i]).abs() < 1e-3, "{i}: {d} vs {}", grad[i]);
+        }
+        let d = (f64::from(chain_eval(&t32, 0.8, 0.4 + h as f32)) - f64::from(f)) / h;
+        assert!((d - dz).abs() < 1e-3);
+    }
+}
