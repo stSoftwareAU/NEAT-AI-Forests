@@ -1069,14 +1069,17 @@ pub fn run_forests(
                 Err(e) => log::warn(&format!("refit: {e}")),
             }
         }
-        // The pass reruns only after the incumbent changes, so once it stops
-        // clearing the scorer it is skipped until something else is accepted
-        // (Issue #158).
+        // The pass is skipped once a full-corpus scorer call has judged its
+        // candidates on this incumbent, and reruns after the incumbent
+        // changes. A sample-screen drop does not count: it ranks, it does not
+        // accept (Issue #158).
+        let mut readout_ids: Vec<String> = Vec::new();
+        let mut readout_ran_checksum = String::new();
         if cfg.readout_refit
             && !cfg.enhancements
             && readout_ran_on[output].as_deref() != Some(state.incumbent.checksum.as_str())
         {
-            readout_ran_on[output] = Some(state.incumbent.checksum.clone());
+            readout_ran_checksum = state.incumbent.checksum.clone();
             let readout_started = Instant::now();
             match crate::readout::readout_candidates(
                 &state.incumbent.creature,
@@ -1114,15 +1117,21 @@ pub fn run_forests(
                             readout_started.elapsed().as_millis()
                         ));
                     }
-                    if !readouts.is_empty() {
+                    if readouts.is_empty() {
+                        readout_ran_on[output] = Some(readout_ran_checksum.clone());
+                    } else {
                         strategies.push("readout".into());
+                        readout_ids = readouts.iter().map(|c| c.id.clone()).collect();
                     }
                     let mut ordered = readouts;
                     ordered.append(&mut candidates);
                     candidates = ordered;
                     discarded.extend(readout_discarded);
                 }
-                Err(e) => log::warn(&format!("readout: {e}")),
+                Err(e) => {
+                    readout_ran_on[output] = Some(readout_ran_checksum.clone());
+                    log::warn(&format!("readout: {e}"));
+                }
             }
         }
         for (id, why) in &discarded {
@@ -1280,6 +1289,11 @@ pub fn run_forests(
         consecutive_failures = 0;
         if let Some(v) = &outcome.veto {
             log::warn(v);
+        }
+        if let Some(full) = &outcome.full
+            && readout_ids.iter().any(|id| full.scores.contains_key(id))
+        {
+            readout_ran_on[output] = Some(readout_ran_checksum.clone());
         }
         match (&outcome.winner, &outcome.full) {
             (Some((id, improvement)), Some(full)) => {
@@ -2927,6 +2941,32 @@ pub(crate) mod tests {
             neat_core::creature_to_json(&best).unwrap(),
             neat_core::creature_to_json(&original).unwrap()
         );
+    }
+
+    #[test]
+    fn a_readout_that_lost_on_the_full_corpus_is_not_offered_again() {
+        let (_tmp, mut cfg, _) = readout_fixture();
+        cfg.max_iterations = Some(3);
+        cfg.screen_sample_rate = None;
+        let r = run_forests(
+            &cfg,
+            &NoBetterScorer(LocalMseScorer::new()),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let mut experiments = experiments_of(&r);
+        experiments.sort_by_key(|e| e.iteration);
+        assert!(experiments.len() >= 2, "more than one experiment ran");
+        let offered = |e: &ExperimentRecord| {
+            e.candidates
+                .iter()
+                .filter(|c| c.strategy == "readout" && c.full_score.is_some())
+                .count()
+        };
+        assert!(offered(&experiments[0]) > 0, "first experiment offers it");
+        for e in &experiments[1..] {
+            assert_eq!(offered(e), 0, "iteration {} offers no readout", e.iteration);
+        }
     }
 
     /// Issue #137 — the schedule: with no refit tag, or another corpus's, the

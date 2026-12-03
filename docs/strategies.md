@@ -25,7 +25,7 @@ candidate; the full-corpus scorer gate in `promote` is unconditional.
 | `--linear-leaf-conditions R` | split + intercept and slope on a second input per side (Issue #138) | `linear-leaf`, `linear-leaf/half-slope`, `/right-slope`, `/left-slope`, `/shared-intercept`; notes `condition-origin=stump\|creature\|median\|zero slope-input=k`, `constant-gain=…`; leaves carry `slopes` |
 | `--hidden-features n` | the creature's own hidden neurons as extra split columns (Issue #139) | strategy suffix `+hidden`, note `hidden-sources=<uuid,…>`; search-set note `hidden-features=k/eligible`; the term carries `neuron` |
 | `--refit-every n`, `--refit-records`, `--refit-steps`, `--refit-ridges` | refit every leaf on the creature jointly (Issue #137) | strategy `refit`, backend `cpu-cg`, notes `ridge=… step=… leaves=… moved=… clamped-rows=… corpus=…`; the journalled patch is a placeholder bare leaf |
-| `--no-readout-refit`, `--readout-records n` | refit the `MINIMUM` readout chain and equal `IF` pairs (Issue #158); on by default | strategy `readout`, candidates `chain` and `pairs`; only existing weights and biases change; reruns only after the incumbent changes; skipped under `--enhancements` |
+| `--no-readout-refit`, `--readout-records n` | refit the `MINIMUM` readout chain and equal `IF` pairs (Issue #158); on by default | strategy `readout`, candidates `chain` and `pairs`; only existing weights and biases change; skipped once a full-corpus scorer call has judged its candidates on that incumbent, so it reruns after the incumbent changes (a sample-screen drop does not count); skipped under `--enhancements` |
 
 ## Linear leaves (Issue #138)
 

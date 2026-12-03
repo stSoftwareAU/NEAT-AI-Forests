@@ -299,9 +299,10 @@ for backend and cost settings such as `--gpu=off` or `--cost=MSE`.
 ### Readout chain refit (Issue #158)
 
 Each iteration whose incumbent (on that output) has not yet been through it
-runs the readout pass; its candidates enter the same full-corpus cohort ahead
-of that iteration's grafts, so an accepted readout is what later grafts build
-on. It walks `output-N` back through two-input untyped
+runs the readout pass; its candidates enter the same cohort as that iteration's
+grafts, ahead of them, so an accepted readout is what later grafts build on.
+Only a full-corpus scorer result accepts one; under the legacy screen they can
+be dropped by the sample, which only ranks. It walks `output-N` back through two-input untyped
 `MINIMUM` clamps of one input to an `IF`, caches the input, the `IF`
 activation and the target in one forward pass, and refuses unless the
 nested-minimum formula reproduces the compiled network exactly (max abs error
@@ -310,8 +311,10 @@ keeping them finite, within ±1e6 and never exactly zero. Where an `IF` source
 has equal positive and negative weights it steps that shared weight along the
 chain-loss gradient and writes the same value to both synapses, then refits
 the chain. Up to two candidates (`chain`, `pairs`, strategy `readout`) change
-only existing weights and biases and are judged by the ordinary full-corpus
-scorer gate; a losing candidate is never written. `--no-readout-refit` turns
+only existing weights and biases; a losing candidate is never written. The
+pass is skipped once the full-corpus scorer has judged its candidates on that
+incumbent, and reruns after the incumbent changes; a sample-screen drop does
+not count. `--no-readout-refit` turns
 it off, `--readout-records` fits on a stride sample, and it is skipped under
 `--enhancements`.
 
