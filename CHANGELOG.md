@@ -7,7 +7,10 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
-- **Readout chain refit (Issue #158).** Before grafting, Forests walks
+- **Readout chain refit (Issue #158).** Each iteration whose incumbent (on that
+  output) has not yet been through it runs a readout pass ahead of that
+  iteration's grafts, in the same full-corpus cohort, so an accepted readout is
+  what later grafts build on. Forests walks
   `output-N` back through two-input untyped `MINIMUM` clamps of one input to
   an `IF`, caches the input, the `IF` activation and the target in one forward
   pass, and refuses unless the nested-minimum formula reproduces the compiled

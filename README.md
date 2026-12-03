@@ -252,7 +252,7 @@ experiment back on the table.
 | `--refit-records` | `20000` | search-set rows held in memory for the refit solve (0 = all) |
 | `--refit-steps` | `0.25,0.5,1.0` | step multipliers tried on the refit's least-squares step |
 | `--refit-ridges` | `1.0,0.1` | ridge strengths tried, relative to each leaf's curvature |
-| `--no-readout-refit` | off | skip the readout refit that otherwise runs before grafting (#158); it is also skipped under `--enhancements` |
+| `--no-readout-refit` | off | skip the readout refit that otherwise runs each iteration ahead of the grafts (#158); it is also skipped under `--enhancements` |
 | `--readout-records` | `0` | corpus records the readout refit fits on, stride-sampled (0 = whole corpus) |
 | `--boost-rounds` | `1` | boosting rounds on the sample: subtract the best patch, search again; bundle prefixes verified in one scorer call |
 | `--combo-candidates` | `4` | combinations: top-2…top-N distinct discoveries stacked on one clone, plus ordinary full-scored positive near-winners carried forward; cohort rankings alone are not carried |
@@ -298,8 +298,10 @@ for backend and cost settings such as `--gpu=off` or `--cost=MSE`.
 
 ### Readout chain refit (Issue #158)
 
-Before grafting, each iteration whose incumbent has not yet been through it
-runs the readout pass. It walks `output-N` back through two-input untyped
+Each iteration whose incumbent (on that output) has not yet been through it
+runs the readout pass; its candidates enter the same full-corpus cohort ahead
+of that iteration's grafts, so an accepted readout is what later grafts build
+on. It walks `output-N` back through two-input untyped
 `MINIMUM` clamps of one input to an `IF`, caches the input, the `IF`
 activation and the target in one forward pass, and refuses unless the
 nested-minimum formula reproduces the compiled network exactly (max abs error

@@ -271,7 +271,7 @@ pub struct ForestsConfig {
     /// zero step is the incumbent).
     #[serde(default = "default_refit_ridges")]
     pub refit_ridges: Vec<f64>,
-    /// Refit the MINIMUM readout chain and equal IF pairs before grafting
+    /// Refit the MINIMUM readout chain and equal IF pairs, offered each iteration ahead of the grafts
     /// (Issue #158). On by default so existing Forests runs pick it up with
     /// no new scheduler; skipped under `--enhancements`, since a weight edit
     /// is not a patch Rebase can replay.

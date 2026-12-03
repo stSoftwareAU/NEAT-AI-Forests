@@ -1,10 +1,10 @@
 //! The readout pass (Issue #158): refit the `MINIMUM` clamp chain, and equal
-//! `IF` pairs, before grafting.
+//! `IF` pairs, ahead of the grafts.
 //!
 //! Production prediction is a chain of two-input untyped `MINIMUM` clamps of
 //! one input (`input-183`) and one `IF` activation.
-//! [`crate::graft::resolve_anchor`] walks past those clamps to the `IF`, and
-//! the leaf refit zeroes the rows where a clamp binds, so nothing ever retunes
+//! `resolve_anchor` (in `crate::graft`) walks past those clamps to the `IF`,
+//! and the leaf refit zeroes the rows where a clamp binds, so nothing ever retunes
 //! the chain's own weights and biases. This pass does. It also takes one
 //! shared step on equal positive/negative `IF` pairs (the same source feeding
 //! the `IF` with the same weight on both branches), which moves the `IF`
@@ -962,7 +962,7 @@ mod tests {
             .unwrap()
     }
 
-    fn retuned() -> CreatureExport {
+    fn shifted_chain() -> CreatureExport {
         let mut c = fixture();
         let i = edge(&c, "input-3", "clamp-0");
         c.synapses[i].weight = 0.9;
@@ -1028,7 +1028,7 @@ mod tests {
     #[test]
     fn the_chain_refit_lowers_the_corpus_error_and_changes_only_values() {
         let original = fixture();
-        let (tmp, recs) = corpus_for(&retuned(), inputs(400));
+        let (tmp, recs) = corpus_for(&shifted_chain(), inputs(400));
         let batch = run(&original, tmp.path(), 400);
         assert_eq!(batch.summary.skipped, None, "{:?}", batch.summary);
         assert!(batch.discarded.is_empty(), "{:?}", batch.discarded);
@@ -1062,7 +1062,7 @@ mod tests {
         for r in x.iter_mut().step_by(7) {
             r[3] = f32::NAN;
         }
-        let (tmp, _) = corpus_for(&retuned(), x);
+        let (tmp, _) = corpus_for(&shifted_chain(), x);
         let batch = run(&original, tmp.path(), 100);
         assert!(batch.candidates.is_empty());
         assert!(

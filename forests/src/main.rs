@@ -158,7 +158,7 @@ struct Cli {
     /// Ridge strengths tried, relative to each leaf's curvature (comma separated).
     #[arg(long, value_delimiter = ',', default_values_t = neat_ai_forests::config::DEFAULT_REFIT_RIDGES)]
     refit_ridges: Vec<f64>,
-    /// Skip the MINIMUM readout chain / equal IF pair refit that otherwise runs before grafting (Issue #158).
+    /// Skip the MINIMUM readout chain / equal IF pair refit that otherwise runs each iteration ahead of the grafts (Issue #158).
     #[arg(long)]
     no_readout_refit: bool,
     /// Corpus records the readout refit fits on, stride-sampled (0 = whole corpus; Issue #158).
