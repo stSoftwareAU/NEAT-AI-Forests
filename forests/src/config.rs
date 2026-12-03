@@ -37,6 +37,14 @@ fn default_refine_max_depth() -> usize {
     DEFAULT_REFINE_MAX_DEPTH
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_readout_records() -> u64 {
+    crate::readout::DEFAULT_READOUT_RECORDS
+}
+
 fn default_refit_records() -> u64 {
     crate::refit::DEFAULT_REFIT_RECORDS
 }
@@ -263,6 +271,16 @@ pub struct ForestsConfig {
     /// zero step is the incumbent).
     #[serde(default = "default_refit_ridges")]
     pub refit_ridges: Vec<f64>,
+    /// Refit the MINIMUM readout chain and equal IF pairs before grafting
+    /// (Issue #158). On by default so existing Forests runs pick it up with
+    /// no new scheduler; skipped under `--enhancements`, since a weight edit
+    /// is not a patch Rebase can replay.
+    #[serde(default = "default_true")]
+    pub readout_refit: bool,
+    /// Corpus records the readout pass fits on, stride-sampled (0 = whole
+    /// corpus). Ranking on a sample never accepts — the scorer gate does.
+    #[serde(default = "default_readout_records")]
+    pub readout_records: u64,
     /// Boosting rounds on the in-memory sample: after the best patch is chosen
     /// its correction is subtracted from the sample residuals and the search
     /// repeats, producing a bundle whose prefixes are verified in one scorer
@@ -373,6 +391,8 @@ impl Default for ForestsConfig {
             refit_records: crate::refit::DEFAULT_REFIT_RECORDS,
             refit_steps: default_refit_steps(),
             refit_ridges: default_refit_ridges(),
+            readout_refit: true,
+            readout_records: crate::readout::DEFAULT_READOUT_RECORDS,
             combo_candidates: 4,
             boost_rounds: 1,
             candidates: 64,

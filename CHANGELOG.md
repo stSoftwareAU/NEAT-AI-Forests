@@ -7,6 +7,20 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
+- **Readout chain refit (Issue #158).** Before grafting, Forests walks
+  `output-N` back through two-input untyped `MINIMUM` clamps of one input to
+  an `IF`, caches the input, the `IF` activation and the target in one forward
+  pass, and refuses unless the nested-minimum formula reproduces the compiled
+  network exactly. It then fits the chain weights and biases by damped
+  Gauss-Newton (Levenberg-Marquardt) on corpus SSE, keeping them finite,
+  within +/-1e6 and never exactly zero. Where an `IF` source has equal positive
+  and negative weights, it steps that shared weight along the chain-loss
+  gradient (line-searched), writes the same value to both synapses and refits
+  the chain. Up to two candidates (`chain`, `pairs`) change only existing
+  weights and biases and face the ordinary full-corpus scorer gate; a losing
+  candidate is never written. On by default; `--no-readout-refit` turns it off,
+  `--readout-records` samples the fit, and it is skipped under `--enhancements`.
+  It reruns only after the incumbent changes.
 - **Exact cohort ranking (Issue #136).** Opt-in `--ranking-mode exact` sends
   every valid generated candidate and its parent through one full-corpus
   scorer cohort call, then verifies the highest-ranked eligible candidate in

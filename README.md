@@ -252,6 +252,8 @@ experiment back on the table.
 | `--refit-records` | `20000` | search-set rows held in memory for the refit solve (0 = all) |
 | `--refit-steps` | `0.25,0.5,1.0` | step multipliers tried on the refit's least-squares step |
 | `--refit-ridges` | `1.0,0.1` | ridge strengths tried, relative to each leaf's curvature |
+| `--no-readout-refit` | off | skip the readout refit that otherwise runs before grafting (#158); it is also skipped under `--enhancements` |
+| `--readout-records` | `0` | corpus records the readout refit fits on, stride-sampled (0 = whole corpus) |
 | `--boost-rounds` | `1` | boosting rounds on the sample: subtract the best patch, search again; bundle prefixes verified in one scorer call |
 | `--combo-candidates` | `4` | combinations: top-2…top-N distinct discoveries stacked on one clone, plus ordinary full-scored positive near-winners carried forward; cohort rankings alone are not carried |
 | `--candidates` | `64` | maximum grafted candidates per iteration |
@@ -288,11 +290,28 @@ for backend and cost settings such as `--gpu=off` or `--cost=MSE`.
 4. **Baseline** — score the incumbent alone with the full-corpus scorer; compare its `error` with the local MSE (parity gate, fail closed); journal the result.
 5. **Search** — build the quantised search set (sampled rows/features as configured), accumulate per-feature histograms, rank stumps; optionally grow depth-2/3 trees and oblique splits.
 6. **Candidates** — expand discoveries into patches (analytical optimum, one-sided variants, magnitude scales, threshold jitter, random controls), graft each onto a clone, discard anything NEAT-AI-core rejects — including anything `neat_core::creature_validate` rules invalid, with the reason journalled (see [docs/architecture.md](docs/architecture.md#creature-validation)).
-7. **Rank** — legacy mode screens the cohort and sends the top `--promote-count` plus seeded bypasses on. With `--ranking-mode exact` and a supporting scorer, every candidate surviving generation and graft validation enters one full-corpus cohort call, including combinations and refits. Scores sort descending, with candidate id breaking ties. The optional sample comparison records what the legacy screen would do and excludes nobody from ranking.
+7. **Rank** — legacy mode screens the cohort and sends the top `--promote-count` plus seeded bypasses on. With `--ranking-mode exact` and a supporting scorer, every candidate surviving generation and graft validation enters one full-corpus cohort call, including combinations, refits and readout refits. Scores sort descending, with candidate id breaking ties. The optional sample comparison records what the legacy screen would do and excludes nobody from ranking.
 8. **Verify** — exact mode re-scores the highest-ranked candidate whose exact delta clears the threshold together with its parent in a separate ordinary full-corpus call, without cohort mode or sampling. Legacy mode fully scores its promotion cohort with the parent. Both accept only `Δscore > --min-improvement` against the same-call parent and only if that parent matches the stored baseline. Incomplete or malformed results fail closed.
 9. **Repeat** — a winner becomes the experimental incumbent, `best.json` and `winners/winner-NNNN.json` are written, residuals are recomputed, and the loop continues until the budget ends.
 
 ---
+
+### Readout chain refit (Issue #158)
+
+Before grafting, each iteration whose incumbent has not yet been through it
+runs the readout pass. It walks `output-N` back through two-input untyped
+`MINIMUM` clamps of one input to an `IF`, caches the input, the `IF`
+activation and the target in one forward pass, and refuses unless the
+nested-minimum formula reproduces the compiled network exactly (max abs error
+0). It fits the chain weights and biases by damped Gauss-Newton on corpus SSE,
+keeping them finite, within ±1e6 and never exactly zero. Where an `IF` source
+has equal positive and negative weights it steps that shared weight along the
+chain-loss gradient and writes the same value to both synapses, then refits
+the chain. Up to two candidates (`chain`, `pairs`, strategy `readout`) change
+only existing weights and biases and are judged by the ordinary full-corpus
+scorer gate; a losing candidate is never written. `--no-readout-refit` turns
+it off, `--readout-records` fits on a stride sample, and it is skipped under
+`--enhancements`.
 
 ## Outputs
 
@@ -803,6 +822,7 @@ NEAT-AI-Forests/
 │   │   ├── patch.rs           # portable patch format + evaluator (#7)
 │   │   ├── promote.rs         # legacy screen / exact rank + authoritative verification
 │   │   ├── refine.rs          # read trees back + refine their leaves (#140)
+│   │   ├── readout.rs         # MINIMUM readout chain + equal IF pair refit (#158)
 │   │   ├── refit.rs           # joint ridge refit of every leaf (#137)
 │   │   ├── report.rs          # journal economics report (#15)
 │   │   ├── residuals.rs       # residual extraction + sidecar (#4)

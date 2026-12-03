@@ -158,6 +158,12 @@ struct Cli {
     /// Ridge strengths tried, relative to each leaf's curvature (comma separated).
     #[arg(long, value_delimiter = ',', default_values_t = neat_ai_forests::config::DEFAULT_REFIT_RIDGES)]
     refit_ridges: Vec<f64>,
+    /// Skip the MINIMUM readout chain / equal IF pair refit that otherwise runs before grafting (Issue #158).
+    #[arg(long)]
+    no_readout_refit: bool,
+    /// Corpus records the readout refit fits on, stride-sampled (0 = whole corpus; Issue #158).
+    #[arg(long, default_value_t = neat_ai_forests::readout::DEFAULT_READOUT_RECORDS)]
+    readout_records: u64,
     /// Boosting rounds on the sample: re-search after subtracting the best patch's correction; prefixes of the bundle are verified in one scorer call (1 = off).
     #[arg(long, default_value_t = 1)]
     boost_rounds: usize,
@@ -453,6 +459,8 @@ fn main() -> ExitCode {
         refit_records: cli.refit_records,
         refit_steps: cli.refit_steps.clone(),
         refit_ridges: cli.refit_ridges.clone(),
+        readout_refit: !cli.no_readout_refit,
+        readout_records: cli.readout_records,
         combo_candidates: cli.combo_candidates,
         boost_rounds: cli.boost_rounds,
         candidates: cli.candidates,

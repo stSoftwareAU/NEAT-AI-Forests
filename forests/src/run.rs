@@ -229,6 +229,8 @@ fn file_learnings(
         .iter()
         // A refit is not a patch: nothing to replay elsewhere (Issue #137).
         .filter(|c| !crate::refit::is_refit_patch(&c.patch))
+        // Nor is a readout refit (Issue #158).
+        .filter(|c| !crate::readout::is_readout_patch(&c.patch))
         .filter_map(|c| {
             let delta = c.full_delta?;
             let accepted = record.winner.as_deref() == Some(c.id.as_str());
@@ -512,6 +514,9 @@ pub fn run_forests(
     // `--refit-every` that is a multiple of the output count cannot land on
     // the same output every time.
     let mut output_visits: Vec<u64> = vec![0; state.incumbent.creature.output];
+    // The incumbent checksum the readout pass last ran on, per output
+    // (Issue #158).
+    let mut readout_ran_on: Vec<Option<String>> = vec![None; state.incumbent.creature.output];
     let mut iterations = 0u64;
     let mut acceptances = 0u64;
     let mut scorer_failures = 0u64;
@@ -1064,6 +1069,62 @@ pub fn run_forests(
                 Err(e) => log::warn(&format!("refit: {e}")),
             }
         }
+        // The pass reruns only after the incumbent changes, so once it stops
+        // clearing the scorer it is skipped until something else is accepted
+        // (Issue #158).
+        if cfg.readout_refit
+            && !cfg.enhancements
+            && readout_ran_on[output].as_deref() != Some(state.incumbent.checksum.as_str())
+        {
+            readout_ran_on[output] = Some(state.incumbent.checksum.clone());
+            let readout_started = Instant::now();
+            match crate::readout::readout_candidates(
+                &state.incumbent.creature,
+                &state.incumbent.checksum,
+                output,
+                &cfg.training_data,
+                cfg.chunk_records,
+                corpus.record_count,
+                &crate::readout::ReadoutControls {
+                    records: cfg.readout_records,
+                    threads: cfg.analysis_threads,
+                    max_iterations: 50,
+                },
+                &corpus.identity,
+            ) {
+                Ok(crate::readout::ReadoutBatch {
+                    candidates: readouts,
+                    discarded: readout_discarded,
+                    summary,
+                }) => {
+                    if let Some(why) = &summary.skipped {
+                        log::detail(&format!("readout: skipped: {why}"));
+                    } else {
+                        let show =
+                            |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x:.6}"));
+                        log::detail(&format!(
+                            "readout: {} clamp(s), {} equal IF pair(s) on {} rows: SSE {:.6} → chain {} / pairs {} → {} candidate(s) in {} ms",
+                            summary.links,
+                            summary.pairs,
+                            summary.rows,
+                            summary.sse_before,
+                            show(summary.sse_chain),
+                            show(summary.sse_pairs),
+                            readouts.len(),
+                            readout_started.elapsed().as_millis()
+                        ));
+                    }
+                    if !readouts.is_empty() {
+                        strategies.push("readout".into());
+                    }
+                    let mut ordered = readouts;
+                    ordered.append(&mut candidates);
+                    candidates = ordered;
+                    discarded.extend(readout_discarded);
+                }
+                Err(e) => log::warn(&format!("readout: {e}")),
+            }
+        }
         for (id, why) in &discarded {
             log::detail(&format!("discarded {id}: {why}"));
         }
@@ -1353,7 +1414,7 @@ pub fn run_forests(
                 state.runner_ups = candidates
                     .iter()
                     .filter(|c| &c.id != id && c.combo.is_empty())
-                    .filter(|c| !crate::refit::is_refit(c))
+                    .filter(|c| !crate::refit::is_refit(c) && !crate::readout::is_readout(c))
                     .filter(|c| {
                         full.scores
                             .get(&c.id)
@@ -1401,7 +1462,9 @@ pub fn run_forests(
                         candidates
                             .iter()
                             .filter(|c| c.combo.is_empty())
-                            .filter(|c| !crate::refit::is_refit(c))
+                            .filter(|c| {
+                                !crate::refit::is_refit(c) && !crate::readout::is_readout(c)
+                            })
                             .filter(|c| {
                                 f.scores
                                     .get(&c.id)
@@ -2677,6 +2740,180 @@ pub(crate) mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A scorer that finds every candidate no better than the baseline.
+    struct NoBetterScorer(LocalMseScorer);
+
+    impl crate::scorer::DirectoryScorer for NoBetterScorer {
+        fn identity(&self) -> String {
+            self.0.identity()
+        }
+
+        fn score_directory(
+            &self,
+            creature_dir: &std::path::Path,
+            training_dir: &std::path::Path,
+            mode: crate::scorer::ScorerMode,
+        ) -> Result<
+            std::collections::BTreeMap<String, crate::scorer::ScoreResult>,
+            crate::scorer::ScorerError,
+        > {
+            let mut scores = self.0.score_directory(creature_dir, training_dir, mode)?;
+            let baseline = scores.get("baseline").cloned();
+            if let Some(b) = baseline {
+                for (stem, r) in scores.iter_mut() {
+                    if stem != "baseline" {
+                        *r = b.clone();
+                    }
+                }
+            }
+            Ok(scores)
+        }
+    }
+
+    /// A corpus over four inputs whose targets come from the chain fixture
+    /// with other chain weights and biases, so a readout refit has something
+    /// to recover.
+    fn readout_fixture() -> (tempfile::TempDir, ForestsConfig, neat_core::CreatureExport) {
+        let (tmp, mut cfg) = fixture();
+        let original = crate::graft::fixtures::min_clamped_if_creature(4);
+        let mut target = original.clone();
+        for s in target.synapses.iter_mut() {
+            match (s.from_uuid.as_str(), s.to_uuid.as_str()) {
+                ("input-3", "clamp-0") => s.weight = 0.9,
+                ("body-if", "clamp-0") => s.weight = 0.62,
+                _ => {}
+            }
+        }
+        for n in target.neurons.iter_mut() {
+            match n.uuid.as_str() {
+                "clamp-0" => n.bias = 0.03,
+                "output-0" => n.bias = -0.02,
+                _ => {}
+            }
+        }
+        let mut net = neat_core::compile_creature(&target).unwrap();
+        let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..600u32)
+            .map(|i| {
+                let x = vec![
+                    if i % 3 == 0 { 1.0 } else { -1.0 },
+                    ((i * 7) % 13) as f32 / 13.0,
+                    ((i * 5) % 11) as f32 / 11.0,
+                    ((i * 3) % 19) as f32 / 9.0 - 0.5,
+                ];
+                let y = net.activate(&x, 1);
+                (x, y)
+            })
+            .collect();
+        let train = tmp.path().join("train-readout");
+        std::fs::create_dir_all(&train).unwrap();
+        write_bin_file(&train.join("0.bin"), &recs).unwrap();
+        let creature = tmp.path().join("chain.json");
+        std::fs::write(
+            &creature,
+            neat_core::creature_to_json_pretty(&original).unwrap(),
+        )
+        .unwrap();
+        cfg.creature = creature;
+        cfg.training_data = train;
+        cfg.output_dir = tmp.path().join("out-readout");
+        cfg.max_iterations = Some(2);
+        cfg.screen_sample_rate = None;
+        (tmp, cfg, original)
+    }
+
+    fn readout_offered(r: &RunResult) -> usize {
+        experiments_of(r)
+            .iter()
+            .flat_map(|e| e.candidates.iter())
+            .filter(|c| c.strategy == "readout")
+            .count()
+    }
+
+    #[test]
+    fn the_loop_offers_and_accepts_a_readout_refit() {
+        let (_tmp, cfg, original) = readout_fixture();
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        let experiments = experiments_of(&r);
+        assert!(
+            experiments
+                .iter()
+                .flat_map(|e| e.candidates.iter())
+                .any(|c| c.strategy == "readout" && c.full_score.is_some()),
+            "a readout candidate is fully scored"
+        );
+        assert!(
+            experiments.iter().any(|e| {
+                e.winner.as_ref().is_some_and(|w| {
+                    e.candidates
+                        .iter()
+                        .any(|c| &c.id == w && c.strategy == "readout")
+                })
+            }),
+            "a readout candidate wins an experiment"
+        );
+        let best = neat_core::parse_creature_json(&std::fs::read_to_string(&r.best_path).unwrap())
+            .unwrap();
+        assert_eq!(best.neurons.len(), original.neurons.len());
+        let shape = |c: &neat_core::CreatureExport| {
+            c.synapses
+                .iter()
+                .map(|s| {
+                    (
+                        s.from_uuid.clone(),
+                        s.to_uuid.clone(),
+                        s.synapse_type.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shape(&best), shape(&original));
+        let changed = best
+            .synapses
+            .iter()
+            .zip(&original.synapses)
+            .any(|(a, b)| a.weight != b.weight)
+            || best
+                .neurons
+                .iter()
+                .zip(&original.neurons)
+                .any(|(a, b)| a.bias != b.bias);
+        assert!(changed, "a chain weight or bias moved");
+    }
+
+    #[test]
+    fn readout_refit_off_offers_none() {
+        let (_tmp, mut cfg, _) = readout_fixture();
+        cfg.readout_refit = false;
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(readout_offered(&r), 0);
+    }
+
+    #[test]
+    fn the_readout_pass_skips_a_creature_without_the_chain() {
+        let (_tmp, cfg) = fixture();
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(readout_offered(&r), 0);
+    }
+
+    #[test]
+    fn a_losing_readout_candidate_is_not_written() {
+        let (_tmp, cfg, original) = readout_fixture();
+        let r = run_forests(
+            &cfg,
+            &NoBetterScorer(LocalMseScorer::new()),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert!(readout_offered(&r) > 0, "the readout was offered");
+        assert_eq!(r.acceptances, 0);
+        let best = neat_core::parse_creature_json(&std::fs::read_to_string(&r.best_path).unwrap())
+            .unwrap();
+        assert_eq!(
+            neat_core::creature_to_json(&best).unwrap(),
+            neat_core::creature_to_json(&original).unwrap()
+        );
     }
 
     /// Issue #137 — the schedule: with no refit tag, or another corpus's, the
