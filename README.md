@@ -312,9 +312,9 @@ has equal positive and negative weights it steps that shared weight along the
 chain-loss gradient and writes the same value to both synapses, then refits
 the chain. Up to two candidates (`chain`, `pairs`, strategy `readout`) change
 only existing weights and biases; a losing candidate is never written. The
-pass is skipped once the full-corpus scorer has judged its candidates on that
-incumbent, and reruns after the incumbent changes; a sample-screen drop does
-not count. `--no-readout-refit` turns
+pass is skipped once the full-corpus scorer has judged every one of its
+candidates on that incumbent, and reruns after the incumbent changes; while the
+legacy sample screen drops any of them, it runs again next iteration. `--no-readout-refit` turns
 it off, `--readout-records` fits on a stride sample, and it is skipped under
 `--enhancements`.
 

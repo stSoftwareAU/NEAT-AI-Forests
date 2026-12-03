@@ -1069,10 +1069,10 @@ pub fn run_forests(
                 Err(e) => log::warn(&format!("refit: {e}")),
             }
         }
-        // The pass is skipped once a full-corpus scorer call has judged its
-        // candidates on this incumbent, and reruns after the incumbent
-        // changes. A sample-screen drop does not count: it ranks, it does not
-        // accept (Issue #158).
+        // The pass is skipped once a full-corpus scorer call has judged every
+        // one of its candidates on this incumbent, and reruns after the
+        // incumbent changes. A sample-screen drop does not count: it ranks, it
+        // does not accept (Issue #158).
         let mut readout_ids: Vec<String> = Vec::new();
         let mut readout_ran_checksum = String::new();
         if cfg.readout_refit
@@ -1290,8 +1290,12 @@ pub fn run_forests(
         if let Some(v) = &outcome.veto {
             log::warn(v);
         }
+        // Spent only when the full-corpus call scored every readout candidate
+        // from this iteration: one dropped by the legacy screen means the
+        // pass has not been judged, so it reruns next iteration (Issue #158).
         if let Some(full) = &outcome.full
-            && readout_ids.iter().any(|id| full.scores.contains_key(id))
+            && !readout_ids.is_empty()
+            && readout_ids.iter().all(|id| full.scores.contains_key(id))
         {
             readout_ran_on[output] = Some(readout_ran_checksum.clone());
         }
@@ -2790,8 +2794,33 @@ pub(crate) mod tests {
     /// with other chain weights and biases, so a readout refit has something
     /// to recover.
     fn readout_fixture() -> (tempfile::TempDir, ForestsConfig, neat_core::CreatureExport) {
+        readout_fixture_with(false)
+    }
+
+    /// `paired` adds a `negative` partner to `input-1 → body-if` at the
+    /// `positive` weight, and moves both to 2.6 in the target, so the pass
+    /// emits a pairs candidate beside the chain one.
+    fn readout_fixture_with(
+        paired: bool,
+    ) -> (tempfile::TempDir, ForestsConfig, neat_core::CreatureExport) {
         let (tmp, mut cfg) = fixture();
         let mut original = crate::graft::fixtures::min_clamped_if_creature(4);
+        if paired {
+            let i = original
+                .synapses
+                .iter()
+                .position(|s| s.from_uuid == "input-1" && s.to_uuid == "body-if")
+                .unwrap();
+            let mut dup = original.synapses[i].clone();
+            dup.synapse_type = Some("negative".into());
+            original.synapses.push(dup);
+        }
+        let role = |t: &Option<String>| match t.as_deref() {
+            None => 0,
+            Some("condition") => 1,
+            Some("negative") => 2,
+            _ => 3,
+        };
         // Production creatures keep their synapses in canonical (from, to)
         // order, which the fixture does not.
         let rank = |uuid: &str| match uuid {
@@ -2802,12 +2831,13 @@ pub(crate) mod tests {
         };
         original
             .synapses
-            .sort_by_key(|s| (rank(&s.from_uuid), rank(&s.to_uuid)));
+            .sort_by_key(|s| (rank(&s.from_uuid), rank(&s.to_uuid), role(&s.synapse_type)));
         let mut target = original.clone();
         for s in target.synapses.iter_mut() {
             match (s.from_uuid.as_str(), s.to_uuid.as_str()) {
                 ("input-3", "clamp-0") => s.weight = 0.9,
                 ("body-if", "clamp-0") => s.weight = 0.62,
+                ("input-1", "body-if") if paired => s.weight = 2.6,
                 _ => {}
             }
         }
@@ -2967,6 +2997,78 @@ pub(crate) mod tests {
         for e in &experiments[1..] {
             assert_eq!(offered(e), 0, "iteration {} offers no readout", e.iteration);
         }
+    }
+
+    /// Honest on the sample screen, so readouts rank as improvements and
+    /// one is promoted; on the full corpus every candidate equals the
+    /// baseline, so nothing wins and the incumbent stays put.
+    struct ScreenHonestFullFlatScorer(LocalMseScorer);
+
+    impl crate::scorer::DirectoryScorer for ScreenHonestFullFlatScorer {
+        fn identity(&self) -> String {
+            self.0.identity()
+        }
+
+        fn score_directory(
+            &self,
+            creature_dir: &std::path::Path,
+            training_dir: &std::path::Path,
+            mode: crate::scorer::ScorerMode,
+        ) -> Result<
+            std::collections::BTreeMap<String, crate::scorer::ScoreResult>,
+            crate::scorer::ScorerError,
+        > {
+            match mode {
+                crate::scorer::ScorerMode::Full => NoBetterScorer(LocalMseScorer::new())
+                    .score_directory(creature_dir, training_dir, mode),
+                _ => self.0.score_directory(creature_dir, training_dir, mode),
+            }
+        }
+    }
+
+    /// Issue #158 — one readout scored on the full corpus does not spend the
+    /// pass while another from the same iteration was dropped by the legacy
+    /// screen: the next iteration, on the same incumbent, offers it again.
+    #[test]
+    fn a_readout_dropped_by_the_screen_is_offered_again() {
+        let (_tmp, mut cfg, _) = readout_fixture_with(true);
+        cfg.max_iterations = Some(2);
+        cfg.ranking_mode = RankingMode::Legacy;
+        cfg.screen_sample_rate = Some(0.5);
+        cfg.promote_count = 1;
+        cfg.explore_quota = 0;
+        let r = run_forests(
+            &cfg,
+            &ScreenHonestFullFlatScorer(LocalMseScorer::new()),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let mut experiments = experiments_of(&r);
+        experiments.sort_by_key(|e| e.iteration);
+        assert_eq!(experiments.len(), 2, "two experiments ran");
+        assert!(
+            experiments.iter().all(|e| e.winner.is_none()),
+            "nothing wins, so the incumbent never changes"
+        );
+        let readouts = |e: &ExperimentRecord| {
+            e.candidates
+                .iter()
+                .filter(|c| c.strategy == "readout")
+                .map(|c| c.full_score.is_some())
+                .collect::<Vec<bool>>()
+        };
+        let first = readouts(&experiments[0]);
+        assert_eq!(first.len(), 2, "chain and pairs candidates: {first:?}");
+        assert_eq!(
+            first.iter().filter(|full| **full).count(),
+            1,
+            "exactly one readout reaches the full corpus: {first:?}"
+        );
+        assert_eq!(
+            readouts(&experiments[1]).len(),
+            2,
+            "the pass reruns on the same incumbent"
+        );
     }
 
     /// Issue #137 — the schedule: with no refit tag, or another corpus's, the

@@ -24,9 +24,9 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   the chain. Up to two candidates (`chain`, `pairs`) change only existing
   weights and biases; a losing candidate is never written. On by default; `--no-readout-refit` turns it off,
   `--readout-records` samples the fit, and it is skipped under `--enhancements`.
-  It is skipped once the full-corpus scorer has judged its candidates on that
-  incumbent, and reruns after the incumbent changes; a sample-screen drop does
-  not count.
+  It is skipped once the full-corpus scorer has judged every one of its
+  candidates on that incumbent, and reruns after the incumbent changes; while
+  the legacy sample screen drops any of them, it runs again next iteration.
 - **Exact cohort ranking (Issue #136).** Opt-in `--ranking-mode exact` sends
   every valid generated candidate and its parent through one full-corpus
   scorer cohort call, then verifies the highest-ranked eligible candidate in
