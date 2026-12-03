@@ -7,6 +7,20 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
+- **Readout live-branch and clamp refit (Issue #161).** The readout pass adds
+  a `one-sided` candidate and one `clamp` candidate per qualifying clamp to
+  `chain` and `pairs`, still strategy `readout`, still only
+  overwriting existing weights and biases and still judged only by the
+  full-corpus scorer gate. Where the `IF` feeds only the chain, it tests on the
+  cached rows whether the `IF` condition sum keeps one sign; if the sign
+  changes or a row sits within a small tolerance of zero, neither is offered.
+  `one-sided` steps the live branch's synapses that are not equal pairs along
+  the chain-loss gradient (line-searched, finite, within +/-1e6, off zero and on
+  their sign), leaves the dead side untouched, then refits the chain. `clamp`
+  refits the two weights and bias of a two-input untyped `MINIMUM` or `MAXIMUM`
+  of one raw input and one computed (non-input) source, whose only outward
+  synapse lands on the `IF` on the live branch, once its formula reproduces
+  its compiled activation exactly on the cached rows, then refits the chain.
 - **Readout chain refit (Issue #158).** Each iteration whose incumbent (on that
   output) has not yet been through it runs a readout pass ahead of that
   iteration's grafts, entering the same cohort as those grafts, ahead of them,

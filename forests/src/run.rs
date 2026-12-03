@@ -1106,16 +1106,27 @@ pub fn run_forests(
                         let show =
                             |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x:.6}"));
                         log::detail(&format!(
-                            "readout: {} clamp(s), {} equal IF pair(s) on {} rows: SSE {:.6} → chain {} / pairs {} → {} candidate(s) in {} ms",
+                            "readout: {} clamp(s), {} equal IF pair(s) on {} rows: SSE {:.6} → chain {} / pairs {} → live branch {}, {} one-sided synapse(s) {}, {} live clamp(s) {} → {} candidate(s) in {} ms",
                             summary.links,
                             summary.pairs,
                             summary.rows,
                             summary.sse_before,
                             show(summary.sse_chain),
                             show(summary.sse_pairs),
+                            summary.live_branch.as_deref().unwrap_or("-"),
+                            summary.one_sided,
+                            show(summary.sse_one_sided),
+                            summary.clamps,
+                            show(summary.sse_clamp),
                             readouts.len(),
                             readout_started.elapsed().as_millis()
                         ));
+                        if let Some(why) = &summary.branch_skipped {
+                            log::detail(&format!("readout: live branch skipped: {why}"));
+                        }
+                        for why in &summary.clamp_skipped {
+                            log::detail(&format!("readout: clamp skipped: {why}"));
+                        }
                     }
                     if readouts.is_empty() {
                         readout_ran_on[output] = Some(readout_ran_checksum.clone());

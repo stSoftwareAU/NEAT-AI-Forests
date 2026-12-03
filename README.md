@@ -296,7 +296,7 @@ for backend and cost settings such as `--gpu=off` or `--cost=MSE`.
 
 ---
 
-### Readout chain refit (Issue #158)
+### Readout refit (Issues #158, #161)
 
 Each iteration whose incumbent (on that output) has not yet been through it
 runs the readout pass; its candidates enter the same cohort as that iteration's
@@ -310,8 +310,21 @@ nested-minimum formula reproduces the compiled network exactly (max abs error
 keeping them finite, within ±1e6 and never exactly zero. Where an `IF` source
 has equal positive and negative weights it steps that shared weight along the
 chain-loss gradient and writes the same value to both synapses, then refits
-the chain. Up to two candidates (`chain`, `pairs`, strategy `readout`) change
-only existing weights and biases; a losing candidate is never written. The
+the chain. Issue #161 adds two more candidates where the `IF` feeds only the chain
+and has synapses on a branch that are not equal pairs. The pass tests on the
+cached rows whether the `IF` condition sum keeps one sign on every row; if the
+sign changes, or a row sits within a small tolerance of zero, it refuses and
+offers neither. `one-sided` steps the live branch's synapses that are not equal
+pairs (positive and untyped synapses for the positive branch, negative synapses
+for the negative branch) along the chain-loss gradient, line-searched, keeping
+each weight finite, within ±1e6, off exact zero and on its sign, then refits the
+chain; the dead side is untouched. `clamp` refits a two-input untyped `MINIMUM`
+or `MAXIMUM` of one raw input and one computed (non-input) source, whose only
+outward synapse lands on the `IF` on the live branch, refusing unless its formula
+reproduces its compiled activation exactly on the cached rows (a `NaN` row is a
+mismatch); its two weights and bias are refitted, then the chain. The candidates
+are `chain`, `pairs`, `one-sided` and one `clamp` per qualifying clamp. All use
+strategy `readout` and change only existing weights and biases; a losing candidate is never written. The
 pass is skipped once the full-corpus scorer has judged every one of its
 candidates on that incumbent, and reruns after the incumbent changes; while the
 legacy sample screen drops any of them, it runs again next iteration. `--no-readout-refit` turns
@@ -828,6 +841,7 @@ NEAT-AI-Forests/
 │   │   ├── promote.rs         # legacy screen / exact rank + authoritative verification
 │   │   ├── refine.rs          # read trees back + refine their leaves (#140)
 │   │   ├── readout.rs         # MINIMUM readout chain + equal IF pair refit (#158)
+│   │   ├── readout/live.rs    # IF live-branch one-sided step + clamp refit (#161)
 │   │   ├── refit.rs           # joint ridge refit of every leaf (#137)
 │   │   ├── report.rs          # journal economics report (#15)
 │   │   ├── residuals.rs       # residual extraction + sidecar (#4)
