@@ -14,7 +14,8 @@
 //! module). Where the `IF` feeds only the chain and its condition has the same
 //! sign on every cached row, only one of its branches ever fires, so the
 //! synapses on that branch (other than equal pairs, which stay equal) take a
-//! one-sided step, and a `MINIMUM`/`MAXIMUM` clamp that feeds that branch has
+//! one-sided step, and a `MINIMUM`/`MAXIMUM` clamp of one raw input and one
+//! computed source that feeds that branch has
 //! its two inbound weights and bias refitted. Where the condition changes
 //! sign, neither step is offered.
 //!
@@ -1399,7 +1400,13 @@ mod tests {
     }
 
     fn changed_target(f: impl Fn(&mut CreatureExport)) -> CreatureExport {
-        let mut t = live_fixture();
+        changed_target_from(live_fixture(), f)
+    }
+
+    fn changed_target_from(
+        mut t: CreatureExport,
+        f: impl Fn(&mut CreatureExport),
+    ) -> CreatureExport {
         f(&mut t);
         t
     }
@@ -1601,12 +1608,20 @@ mod tests {
         );
     }
 
-    fn changed_target_from(
-        mut t: CreatureExport,
-        f: impl Fn(&mut CreatureExport),
-    ) -> CreatureExport {
-        f(&mut t);
-        t
+    #[test]
+    fn a_clamp_of_two_raw_inputs_is_refused() {
+        let mut c = live_fixture();
+        let i = edge(&c, "feat", "live-clamp");
+        c.synapses[i].from_uuid = "input-1".into();
+        // `feat` now feeds nothing, so drop it and its inbound synapse.
+        c.neurons.retain(|n| n.uuid != "feat");
+        c.synapses.retain(|s| s.to_uuid != "feat");
+        let c = sorted(c);
+        gate_candidate(&c).unwrap();
+        let (tmp, _) = corpus_for(&c, inputs(300));
+        let batch = run(&c, tmp.path(), 300);
+        assert_eq!(batch.summary.clamps, 0);
+        assert!(!batch.candidates.iter().any(|c| note(c, "step=clamp")));
     }
 
     #[test]

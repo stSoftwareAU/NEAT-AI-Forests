@@ -9,9 +9,11 @@
 //!
 //! - a one-sided step on the live branch's synapses, leaving the dead side and
 //!   every equal positive/negative pair alone; and
-//! - a refit of each live `MINIMUM`/`MAXIMUM` clamp that feeds the live branch
-//!   alone, over its two inbound weights and its bias, after the clamp's
-//!   formula is checked row by row against the compiled network.
+//! - a refit of each live `MINIMUM`/`MAXIMUM` clamp (two untyped inbound
+//!   synapses, one from a raw creature input and one from a computed,
+//!   non-input source) that feeds the live branch alone, over its two inbound
+//!   weights and its bias, after the clamp's formula is checked row by row
+//!   against the compiled network.
 //!
 //! Only existing weights and biases are overwritten. Acceptance stays the
 //! run's full-corpus scorer gate.
@@ -19,8 +21,8 @@
 use neat_core::{SquashType, apply_limit_range};
 
 use super::{
-    Fit, WEIGHT_LIMIT, accumulate, chain_eval, chain_forward_into, column_of, fit_chain, lm_fit,
-    project, project_bias, short_id, squash_of, sse, to_f32, write_theta,
+    Fit, WEIGHT_LIMIT, accumulate, chain_eval, chain_forward_into, column_of, fit_chain,
+    input_index, lm_fit, project, project_bias, short_id, squash_of, sse, to_f32, write_theta,
 };
 use crate::candidates::Candidate;
 use crate::readout::ReadoutSummary;
@@ -131,7 +133,9 @@ pub(super) fn keeps_live_weights(old: &[f64], eta: f64, g: &[f64]) -> bool {
     })
 }
 
-/// A clamp that feeds the live branch and nothing else.
+/// A clamp that feeds the live branch and nothing else: a two-input untyped
+/// `MINIMUM`/`MAXIMUM` of one raw creature input and one computed (non-input)
+/// source, with a single outward synapse into the `IF`.
 struct Clamp {
     uuid: String,
     squash: SquashType,
@@ -173,6 +177,10 @@ fn find_clamp(fit: &Fit, synapse: usize) -> Option<Clamp> {
     let [i1, i2] = inbound[..] else { return None };
     let (a, b) = (&c.synapses[i1], &c.synapses[i2]);
     if a.synapse_type.is_some() || b.synapse_type.is_some() || a.from_uuid == b.from_uuid {
+        return None;
+    }
+    // Exactly one raw input, clamped against something computed.
+    if input_index(c, &a.from_uuid).is_some() == input_index(c, &b.from_uuid).is_some() {
         return None;
     }
     Some(Clamp {

@@ -319,12 +319,12 @@ pairs (positive and untyped synapses for the positive branch, negative synapses
 for the negative branch) along the chain-loss gradient, line-searched, keeping
 each weight finite, within ±1e6, off exact zero and on its sign, then refits the
 chain; the dead side is untouched. `clamp` refits a two-input untyped `MINIMUM`
-or `MAXIMUM` whose only outward synapse lands on the `IF` on the live branch and
-whose two inputs come from different sources, refusing unless its formula
+or `MAXIMUM` of one raw input and one computed (non-input) source, whose only
+outward synapse lands on the `IF` on the live branch, refusing unless its formula
 reproduces its compiled activation exactly on the cached rows (a `NaN` row is a
 mismatch); its two weights and bias are refitted, then the chain. The candidates
-are `chain`, `pairs`, `one-sided` and one `clamp` per qualifying clamp (all strategy
-`readout`) change only existing weights and biases; a losing candidate is never written. The
+are `chain`, `pairs`, `one-sided` and one `clamp` per qualifying clamp. All use
+strategy `readout` and change only existing weights and biases; a losing candidate is never written. The
 pass is skipped once the full-corpus scorer has judged every one of its
 candidates on that incumbent, and reruns after the incumbent changes; while the
 legacy sample screen drops any of them, it runs again next iteration. `--no-readout-refit` turns
