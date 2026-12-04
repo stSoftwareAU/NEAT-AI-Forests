@@ -479,3 +479,41 @@ fn refit_clamp(
     fit.offer(cand, id, "clamp", sse2, notes, candidates, discarded);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tally(rows: &[[f32; 2]]) -> Result<Branch, String> {
+        let mut t = SignTally::default();
+        for r in rows {
+            t.add_row(&[1.0, -0.5], r);
+        }
+        t.verdict()
+    }
+
+    #[test]
+    fn the_sign_tally_names_the_branch_every_row_takes() {
+        // 1.0*a - 0.5*b: 1.5, 0.5 are positive; -1.5, -0.5 are negative.
+        assert_eq!(tally(&[[2.0, 1.0], [1.0, 1.0]]), Ok(Branch::Positive));
+        assert_eq!(tally(&[[-1.0, 1.0], [0.0, 1.0]]), Ok(Branch::Negative));
+    }
+
+    #[test]
+    fn the_sign_tally_refuses_mixed_rows_and_a_zero_condition() {
+        let changes = Err("the IF condition changes sign on the cached rows".to_string());
+        assert_eq!(tally(&[[2.0, 1.0], [-1.0, 1.0]]), changes);
+        // Exactly zero is inside the tolerance: neither sign.
+        assert_eq!(tally(&[[0.5, 1.0]]), changes);
+    }
+
+    #[test]
+    fn the_sign_tally_refuses_a_non_finite_term() {
+        let mut t = SignTally::default();
+        t.add_row(&[1.0], &[f32::INFINITY]);
+        assert_eq!(
+            t.verdict(),
+            Err("a condition term is not finite on the cached rows".to_string())
+        );
+    }
+}

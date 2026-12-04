@@ -1133,6 +1133,15 @@ pub fn run_forests(
                             log::detail(&format!("readout: taken-branch IF skipped: {why}"));
                         }
                     }
+                    log::detail(&format!(
+                        "readout: dead-branch: {} IF(s) flattened, {} neuron(s) and {} synapse(s) removed",
+                        summary.dead_ifs,
+                        summary.dead_neurons_removed,
+                        summary.dead_synapses_removed
+                    ));
+                    for why in &summary.dead_skipped {
+                        log::detail(&format!("readout: dead-branch skipped: {why}"));
+                    }
                     if readouts.is_empty() {
                         readout_ran_on[output] = Some(readout_ran_checksum.clone());
                     } else {
