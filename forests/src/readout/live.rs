@@ -74,33 +74,71 @@ fn live_branch(fit: &Fit) -> Result<Result<Branch, String>, String> {
         return Ok(Err("the IF has no condition synapses".into()));
     }
     let columns: Vec<usize> = terms.iter().map(|t| t.0).collect();
-    let (mut all_positive, mut all_negative, mut finite) = (true, true, true);
+    let weights: Vec<f64> = terms.iter().map(|t| t.1).collect();
+    let mut tally = SignTally::default();
     fit.corpus.scan(&columns, |_, block| {
         for r in block.chunks_exact(columns.len() + 1) {
-            let (mut cond, mut mass) = (0.0f64, 0.0f64);
-            for (&(_, w), &a) in terms.iter().zip(r) {
-                let t = w * f64::from(a);
-                if !t.is_finite() {
-                    finite = false;
-                }
-                cond += t;
-                mass += t.abs();
-            }
-            let tol = 1e-6 * (1.0 + mass);
-            all_positive &= cond > tol;
-            all_negative &= cond < -tol;
+            tally.add_row(&weights, r);
         }
         Ok(())
     })?;
-    Ok(if !finite {
-        Err("a condition term is not finite on the cached rows".into())
-    } else if all_positive {
-        Ok(Branch::Positive)
-    } else if all_negative {
-        Ok(Branch::Negative)
-    } else {
-        Err("the IF condition changes sign on the cached rows".into())
-    })
+    Ok(tally.verdict())
+}
+
+/// The one rule for "an `IF` condition keeps one sign on every row", shared by
+/// the live-branch steps (Issue #161) and the dead-branch sweep (Issue #164).
+///
+/// Per row the condition is `Σ w·a` over its terms, with `mass = Σ|w·a|` and a
+/// tolerance of `1e-6·(1 + mass)`: positive when the sum is above the
+/// tolerance, negative when below its negation. A sum inside the tolerance is
+/// neither, so it counts as a sign change.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SignTally {
+    all_positive: bool,
+    all_negative: bool,
+    finite: bool,
+}
+
+impl Default for SignTally {
+    fn default() -> Self {
+        Self {
+            all_positive: true,
+            all_negative: true,
+            finite: true,
+        }
+    }
+}
+
+impl SignTally {
+    /// Fold one row in: `activations` holds one value per weight (any trailing
+    /// values, such as the target, are ignored).
+    pub(super) fn add_row(&mut self, weights: &[f64], activations: &[f32]) {
+        let (mut cond, mut mass) = (0.0f64, 0.0f64);
+        for (&w, &a) in weights.iter().zip(activations) {
+            let t = w * f64::from(a);
+            if !t.is_finite() {
+                self.finite = false;
+            }
+            cond += t;
+            mass += t.abs();
+        }
+        let tol = 1e-6 * (1.0 + mass);
+        self.all_positive &= cond > tol;
+        self.all_negative &= cond < -tol;
+    }
+
+    /// The branch every row took, or why none could be named.
+    pub(super) fn verdict(&self) -> Result<Branch, String> {
+        if !self.finite {
+            Err("a condition term is not finite on the cached rows".into())
+        } else if self.all_positive {
+            Ok(Branch::Positive)
+        } else if self.all_negative {
+            Ok(Branch::Negative)
+        } else {
+            Err("the IF condition changes sign on the cached rows".into())
+        }
+    }
 }
 
 /// Synapses into the `IF` on the live branch, other than members of an equal

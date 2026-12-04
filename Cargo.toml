@@ -21,3 +21,7 @@ unused = "deny"
 [workspace.lints.clippy]
 collapsible_if = "deny"
 filter_next = "deny"
+
+# SCAFFOLD-164: local only, never commit
+[patch."https://github.com/stSoftwareAU/NEAT-AI-Rebase"]
+neat-ai-rebase = { path = "/tmp/w164/rebase/rebase" }
