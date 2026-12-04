@@ -335,10 +335,10 @@ must first reproduce its compiled activation on every cached row (a `NaN` row is
 a mismatch); a mismatched `IF` is skipped with the reason logged. One
 line-searched gradient step then moves the branch weights, each record
 contributing only to the weight of the branch it takes: a branch no record takes
-is not stepped, the step is never copied onto the untaken branch, and the equal
-outgoing pair, the condition weights and the `IF` bias are unchanged. Each
+is not stepped, the step is never copied onto the untaken branch, and the
+`IF`'s outgoing synapses, the condition weights and the `IF` bias are unchanged. Each
 weight stays finite, within ±1e6 and off zero, and the chain is then refitted.
-There is one `taken` candidate in all. The candidates
+There is at most one `taken` candidate. The candidates
 are `chain`, `pairs`, `one-sided`, one `clamp` per qualifying clamp and `taken`. All use
 strategy `readout` and change only existing weights and biases; a losing candidate is never written. The
 pass is skipped once the full-corpus scorer has judged every one of its

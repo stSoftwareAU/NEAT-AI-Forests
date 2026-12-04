@@ -21,7 +21,7 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   `NaN` row is a mismatch) or it is skipped with the reason logged. One
   line-searched gradient step moves the branch weights, each record
   contributing only to the weight of the branch it takes; an untaken branch is
-  not stepped or copied to, and the equal outgoing pair, condition weights and
+  not stepped or copied to, and the `IF`'s outgoing synapses, condition weights and
   `IF` bias are unchanged. Weights stay finite, within +/-1e6 and off zero, then
   the chain is refitted. New module `forests/src/readout/taken.rs`.
 

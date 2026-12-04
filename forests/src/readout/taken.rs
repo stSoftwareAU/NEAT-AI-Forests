@@ -15,7 +15,7 @@
 use neat_core::{SquashType, apply_limit_range};
 
 use super::live::Branch;
-use super::{Fit, ReadoutSummary, Step, column_of, input_index, project, squash_of};
+use super::{Fit, ReadoutSummary, column_of, input_index, project, squash_of};
 use crate::candidates::Candidate;
 
 /// A readout-only constant `IF`.
@@ -270,7 +270,6 @@ pub(super) fn taken_step(
         }
         return Ok(());
     };
-    let step: Step = step;
     let edits: Vec<(usize, f64)> = verified
         .iter()
         .flat_map(|l| l.iff.branch_synapses)
