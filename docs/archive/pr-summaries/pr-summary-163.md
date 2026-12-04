@@ -6,7 +6,7 @@ The readout pass now offers a `taken` candidate (strategy `readout`) after the #
 
 ### Intent and Rationale
 
-- On the production creature, about 509 `IF`s feed only the readout `IF` from an observed-input-and-constant condition and one constant per branch. #158 steps their equal outgoing pair, but nothing retuned the constant weight inside the branch each record takes.
+- On the production creature, about 509 `IF`s feed only the readout `IF` from an observed-input-and-constant condition and one constant per branch. #158 steps their equal outgoing pair, but nothing tuned the constant weight inside the branch each record takes.
 - The step reuses the #158/#161 machinery instead of copying it. `Fit::shared_step` is split into `residual_weights` and `line_search`, and the one-sided step's tail is now `Fit::offer_step`; both the one-sided step and the new step call them. One-sided ids and notes are unchanged.
 
 ### Essential Design Decisions
