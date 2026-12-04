@@ -19,6 +19,12 @@
 //! its two inbound weights and bias refitted. Where the condition changes
 //! sign, neither step is offered.
 //!
+//! Issue #163 adds a third step on the same live branch (see the `taken` child
+//! module): a readout-only constant `IF` (an observed-input-and-constant
+//! condition, a constant on each branch, and outward synapses only into the
+//! readout `IF`) has the two branch weights its rows actually take refitted,
+//! scaled by the outward weights the live branch owns.
+//!
 //! The pass only overwrites existing weights and biases: no neuron or synapse
 //! is added, removed or reordered. Every candidate is judged by the run's
 //! ordinary full-corpus scorer gate, like a refit; the least-squares work here
@@ -43,6 +49,7 @@ use crate::graft::{gate_candidate, output_uuid, resolve_anchor};
 use crate::patch::{Node, Patch, Provenance};
 
 mod live;
+mod taken;
 
 /// Default records the readout pass fits on (`0` = the whole corpus).
 pub const DEFAULT_READOUT_RECORDS: u64 = 0;
@@ -102,6 +109,15 @@ pub struct ReadoutSummary {
     pub clamp_skipped: Vec<String>,
     /// Best sum of squared errors after a clamp refit and a second chain refit.
     pub sse_clamp: Option<f64>,
+    /// Readout-only constant `IF`s whose taken branch feeds the live branch
+    /// (Issue #163).
+    pub taken_ifs: usize,
+    /// One reason per such `IF` whose taken-branch formula did not match the
+    /// compiled network.
+    pub taken_skipped: Vec<String>,
+    /// Sum of squared errors after the taken-branch step and a second chain
+    /// refit.
+    pub sse_taken: Option<f64>,
 }
 
 /// What [`readout_candidates`] returns.
@@ -662,9 +678,10 @@ fn skipped(mut summary: ReadoutSummary, why: String) -> ReadoutBatch {
 /// Readout candidates for `output`: a refit of the `MINIMUM` chain's weights
 /// and biases, where equal `IF` pairs exist a shared step on them and, where
 /// the `IF` condition keeps one sign on every cached row, a one-sided step on
-/// the live branch's other synapses and a refit of each live `MINIMUM` or
-/// `MAXIMUM` clamp feeding it (Issue #161). Each is followed by a second chain
-/// refit.
+/// the live branch's other synapses, a refit of each live `MINIMUM` or
+/// `MAXIMUM` clamp feeding it (Issue #161) and a step on the taken-branch
+/// weights of each readout-only constant `IF` (Issue #163). Each is followed by
+/// a second chain refit.
 ///
 /// Like a refit, a candidate carries a placeholder patch (a bare leaf whose
 /// provenance says `readout`); it is journalled and judged like any other
@@ -942,7 +959,7 @@ struct Step {
     q: Vec<f64>,
 }
 
-/// What [`Fit::shared_step`] found.
+/// What [`Fit::line_search`] found.
 struct StepSearch {
     /// The best step the predicate allowed that beats the chain refit.
     step: Option<Step>,
@@ -960,6 +977,55 @@ impl Fit<'_> {
             .collect()
     }
 
+    /// The per-row residual weight `(y − f)·∂f/∂z` of the refitted chain, and
+    /// `∂f/∂z` itself.
+    fn residual_weights(&self) -> (Vec<f64>, Vec<f64>) {
+        let mut grad = vec![0.0; self.theta1.len()];
+        let mut w = Vec::with_capacity(self.rows);
+        let mut dzs = Vec::with_capacity(self.rows);
+        for ((&x, &z), &y) in self.xs.iter().zip(self.zs).zip(self.ys) {
+            let (f, dz) = chain_forward_into(self.theta1, x, z, &mut grad);
+            w.push((f64::from(y) - f64::from(f)) * dz);
+            dzs.push(dz);
+        }
+        (w, dzs)
+    }
+
+    /// The exact line search over `eta` for a step along `g`, where `q` is the
+    /// per-row change in the `IF` activation per unit `eta` and `dzs` the
+    /// chain's `∂f/∂z`. `valid(eta, &g)` says which etas may be chosen.
+    fn line_search(
+        &self,
+        g: Vec<f64>,
+        q: Vec<f64>,
+        dzs: &[f64],
+        valid: &dyn Fn(f64, &[f64]) -> bool,
+    ) -> StepSearch {
+        let g2: f64 = g.iter().map(|v| v * v).sum();
+        let curvature: f64 = dzs.iter().zip(&q).map(|(d, q)| (d * q) * (d * q)).sum();
+        let eta_star = (g2 / 2.0) / curvature;
+        let mut best: Option<(f64, f64)> = None;
+        let mut refused = false;
+        if eta_star.is_finite() && eta_star > 0.0 {
+            for m in [0.25, 0.5, 1.0, 2.0] {
+                let eta = eta_star * m;
+                let z2 = self.shifted(&q, eta);
+                let s = sse(self.theta1, self.xs, &z2, self.ys);
+                if s < self.sse1 {
+                    if !valid(eta, &g) {
+                        refused = true;
+                    } else if best.is_none_or(|(_, b)| s < b) {
+                        best = Some((eta, s));
+                    }
+                }
+            }
+        }
+        StepSearch {
+            step: best.map(|(eta, _)| Step { eta, g, q }),
+            refused,
+        }
+    }
+
     /// One gradient step on the weights of `sources` (activation columns),
     /// with an exact line search over `eta`. `valid(eta, &g)` says which etas
     /// may be chosen.
@@ -968,15 +1034,7 @@ impl Fit<'_> {
         sources: &[usize],
         valid: &dyn Fn(f64, &[f64]) -> bool,
     ) -> Result<StepSearch, String> {
-        let p = self.theta1.len();
-        let mut grad = vec![0.0; p];
-        let mut w = Vec::with_capacity(self.rows);
-        let mut dzs = Vec::with_capacity(self.rows);
-        for ((&x, &z), &y) in self.xs.iter().zip(self.zs).zip(self.ys) {
-            let (f, dz) = chain_forward_into(self.theta1, x, z, &mut grad);
-            w.push((f64::from(y) - f64::from(f)) * dz);
-            dzs.push(dz);
-        }
+        let (w, dzs) = self.residual_weights();
         let mut g = vec![0.0f64; sources.len()];
         self.corpus.scan(sources, |first, block| {
             for (j, r) in block.chunks_exact(sources.len() + 1).enumerate() {
@@ -997,29 +1055,44 @@ impl Fit<'_> {
             }
             Ok(())
         })?;
-        let g2: f64 = g.iter().map(|v| v * v).sum();
-        let curvature: f64 = dzs.iter().zip(&q).map(|(d, q)| (d * q) * (d * q)).sum();
-        let eta_star = (g2 / 2.0) / curvature;
-        let mut best: Option<(f64, f64)> = None;
-        let mut refused = false;
-        if eta_star.is_finite() && eta_star > 0.0 {
-            for m in [0.25, 0.5, 1.0, 2.0] {
-                let eta = eta_star * m;
-                let z2 = self.shifted(&q, eta);
-                let s = sse(self.theta1, self.xs, &z2, self.ys);
-                if s < self.sse1 {
-                    if !valid(eta, &g) {
-                        refused = true;
-                    } else if best.is_none_or(|(_, b)| s < b) {
-                        best = Some((eta, s));
-                    }
-                }
-            }
+        Ok(self.line_search(g, q, &dzs, valid))
+    }
+
+    /// Finish a step: write `edits` (synapse index, new weight) after a second
+    /// chain refit on the shifted `IF` activation, and offer the result under
+    /// `label` with `head` notes followed by `eta`, `links`, `rows` and
+    /// `corpus`. Returns the second SSE.
+    fn offer_step(
+        &self,
+        label: &str,
+        head: Vec<String>,
+        step: &Step,
+        edits: &[(usize, f64)],
+        candidates: &mut Vec<Candidate>,
+        discarded: &mut Vec<(String, String)>,
+    ) -> f64 {
+        let new_weights: Vec<f64> = edits.iter().map(|&(_, w)| w).collect();
+        let z2 = self.shifted(&step.q, step.eta);
+        let theta2 = fit_chain(self.theta1, self.xs, &z2, self.ys, self.max_iterations);
+        let sse2 = sse(&theta2, self.xs, &z2, self.ys);
+        let mut c = self.creature.clone();
+        write_theta(&mut c, self.chain, &theta2);
+        for &(i, w) in edits {
+            c.synapses[i].weight = w;
         }
-        Ok(StepSearch {
-            step: best.map(|(eta, _)| Step { eta, g, q }),
-            refused,
-        })
+        let id = short_id(format!(
+            "{}|{}|{}|{label}|{theta2:?}|{new_weights:?}",
+            self.checksum, self.output, self.corpus_identity
+        ));
+        let mut notes = head;
+        notes.extend([
+            format!("eta={}", step.eta),
+            format!("links={}", self.chain.links.len()),
+            format!("rows={}", self.rows),
+            format!("corpus={}", self.corpus_identity),
+        ]);
+        self.offer(c, id, label, sse2, notes, candidates, discarded);
+        sse2
     }
 
     /// Gate `c` and file it as a candidate, or as a discard labelled `label`.
@@ -1065,10 +1138,14 @@ mod tests {
     }
 
     fn inputs(n: usize) -> Vec<Vec<f32>> {
+        inputs_wide(n, 4)
+    }
+
+    fn inputs_wide(n: usize, width: usize) -> Vec<Vec<f32>> {
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         (0..n)
             .map(|_| {
-                (0..4)
+                (0..width)
                     .map(|i| {
                         seed = seed
                             .wrapping_mul(6364136223846793005)
@@ -1657,5 +1734,228 @@ mod tests {
         assert!(!keeps_live_weights(&[1.0], 1.0, &[-2e6]), "out of range");
         assert!(!keeps_live_weights(&[1.0], 1.0, &[f64::NAN]), "not finite");
         assert!(!keeps_live_weights(&[-1.0], 1.0, &[-2.0]), "negative flip");
+    }
+
+    fn neuron_of(uuid: &str, kind: &str, bias: f64, squash: Option<&str>) -> NeuronExport {
+        NeuronExport {
+            id: None,
+            neuron_type: kind.into(),
+            uuid: uuid.into(),
+            bias,
+            squash: squash.map(str::to_string),
+        }
+    }
+
+    fn synapse_of(from: &str, to: &str, weight: f64, role: Option<&str>) -> SynapseExport {
+        SynapseExport {
+            from_uuid: from.into(),
+            to_uuid: to.into(),
+            weight,
+            synapse_type: role.map(str::to_string),
+        }
+    }
+
+    /// The readout `IF` is live positive on every row and is fed, among other
+    /// things, by `sub-if`: a readout-only constant `IF` with an observed
+    /// condition, constant branch sources and an equal outgoing pair.
+    fn taken_fixture() -> CreatureExport {
+        let mut c = sorted(min_clamped_if_creature(5));
+        let i = edge(&c, "input-0", "body-if");
+        c.synapses[i].weight = 0.1;
+        let mut neurons = vec![
+            neuron_of("one", "constant", 1.0, None),
+            neuron_of("c-cond", "constant", 1.0, None),
+            neuron_of("c-pos", "constant", 1.0, None),
+            neuron_of("c-neg", "constant", 1.0, None),
+            neuron_of("sub-if", "hidden", 0.0, Some("IF")),
+        ];
+        neurons.append(&mut c.neurons);
+        c.neurons = neurons;
+        c.synapses.extend([
+            synapse_of("one", "body-if", 0.5, Some("condition")),
+            synapse_of("input-4", "sub-if", 1.0, Some("condition")),
+            synapse_of("c-cond", "sub-if", -0.2, Some("condition")),
+            synapse_of("c-pos", "sub-if", 0.3, Some("positive")),
+            synapse_of("c-neg", "sub-if", -0.4, Some("negative")),
+            synapse_of("sub-if", "body-if", 0.6, Some("positive")),
+            synapse_of("sub-if", "body-if", 0.6, Some("negative")),
+        ]);
+        let c = sorted(c);
+        gate_candidate(&c).unwrap();
+        c
+    }
+
+    fn taken_run(
+        original: &CreatureExport,
+        target: &CreatureExport,
+        x: Vec<Vec<f32>>,
+    ) -> (tempfile::TempDir, Records, ReadoutBatch) {
+        let n = x.len() as u64;
+        let (tmp, recs) = corpus_for(target, x);
+        let batch = run(original, tmp.path(), n);
+        (tmp, recs, batch)
+    }
+
+    #[test]
+    fn the_taken_branch_step_moves_only_the_branch_weights() {
+        let original = taken_fixture();
+        let target = changed_target_from(taken_fixture(), |t| {
+            let i = edge(t, "c-pos", "sub-if");
+            t.synapses[i].weight = 0.8;
+            let i = edge(t, "c-neg", "sub-if");
+            t.synapses[i].weight = -0.1;
+        });
+        let (_tmp, recs, batch) = taken_run(&original, &target, inputs_wide(400, 5));
+        assert_eq!(batch.summary.skipped, None, "{:?}", batch.summary);
+        assert_eq!(batch.summary.taken_ifs, 1, "{:?}", batch.summary);
+        assert!(batch.summary.taken_skipped.is_empty());
+        assert!(batch.summary.sse_taken.is_some());
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=taken"))
+            .unwrap_or_else(|| panic!("taken: {:?} {:?}", batch.summary, batch.discarded));
+        assert!(note(cand, "branch=positive"));
+        assert!(note(cand, "ifs=1"));
+        let c = &cand.creature;
+        // The residual is taken against the refitted chain, which has already
+        // absorbed part of the negative branch's offset, so only the positive
+        // branch is held to move toward the target; the negative one must move.
+        let new = weight_of(c, "c-pos", "sub-if");
+        assert!(new > 0.3, "c-pos: {new}");
+        assert_ne!(weight_of(c, "c-neg", "sub-if"), -0.4);
+        let pair: Vec<f64> = c
+            .synapses
+            .iter()
+            .filter(|s| s.from_uuid == "sub-if" && s.to_uuid == "body-if")
+            .map(|s| s.weight)
+            .collect();
+        assert_eq!(pair, vec![0.6, 0.6]);
+        for from in ["input-4", "c-cond"] {
+            assert_eq!(
+                weight_of(c, from, "sub-if"),
+                weight_of(&original, from, "sub-if")
+            );
+        }
+        let p = |c: &CreatureExport| c.neurons.iter().position(|n| n.uuid == "sub-if").unwrap();
+        assert_eq!(c.neurons[p(c)], original.neurons[p(&original)]);
+        assert_eq!(shape(c), shape(&original));
+        assert_eq!(uuids(c), uuids(&original));
+        assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
+    }
+
+    #[test]
+    fn a_branch_no_record_takes_is_not_stepped() {
+        let always_positive = |t: &mut CreatureExport| {
+            let i = edge(t, "c-cond", "sub-if");
+            t.synapses[i].weight = 2.0;
+        };
+        let original = changed_target_from(taken_fixture(), always_positive);
+        let target = changed_target_from(original.clone(), |t| {
+            let i = edge(t, "c-pos", "sub-if");
+            t.synapses[i].weight = 0.8;
+            let i = edge(t, "c-neg", "sub-if");
+            t.synapses[i].weight = -0.1;
+        });
+        let (_tmp, _, batch) = taken_run(&original, &target, inputs_wide(400, 5));
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=taken"))
+            .unwrap_or_else(|| panic!("taken: {:?} {:?}", batch.summary, batch.discarded));
+        let c = &cand.creature;
+        assert_ne!(
+            weight_of(c, "c-pos", "sub-if"),
+            weight_of(&original, "c-pos", "sub-if")
+        );
+        assert_eq!(
+            weight_of(c, "c-neg", "sub-if").to_bits(),
+            weight_of(&original, "c-neg", "sub-if").to_bits()
+        );
+    }
+
+    #[test]
+    fn a_taken_branch_formula_mismatch_skips_only_that_if() {
+        let original = taken_fixture();
+        let target = changed_target_from(taken_fixture(), |t| {
+            let i = edge(t, "c-pos", "sub-if");
+            t.synapses[i].weight = 0.8;
+        });
+        let mut x = inputs_wide(210, 5);
+        for r in x.iter_mut().step_by(7) {
+            r[4] = f32::NAN;
+        }
+        let (_tmp, _, batch) = taken_run(&original, &target, x);
+        assert_eq!(batch.summary.skipped, None, "{:?}", batch.summary);
+        assert_eq!(batch.summary.taken_skipped.len(), 1, "{:?}", batch.summary);
+        assert!(
+            batch.summary.taken_skipped[0].contains("does not match the compiled network"),
+            "{:?}",
+            batch.summary
+        );
+        assert!(batch.candidates.iter().all(|c| !note(c, "step=taken")));
+    }
+
+    #[test]
+    fn the_taken_step_runs_when_the_readout_if_has_only_equal_pairs() {
+        let strip = |c: &mut CreatureExport| {
+            c.synapses.retain(|s| {
+                !(s.to_uuid == "body-if"
+                    && s.from_uuid.starts_with("input-")
+                    && s.from_uuid != "input-0")
+            });
+        };
+        let original = changed_target_from(taken_fixture(), strip);
+        gate_candidate(&original).unwrap();
+        let target = changed_target_from(original.clone(), |t| {
+            let i = edge(t, "c-pos", "sub-if");
+            t.synapses[i].weight = 0.8;
+        });
+        let (_tmp, _, batch) = taken_run(&original, &target, inputs_wide(400, 5));
+        assert_eq!(batch.summary.taken_ifs, 1, "{:?}", batch.summary);
+        assert!(
+            batch.candidates.iter().any(|c| note(c, "step=taken")),
+            "{:?} {:?}",
+            batch.summary,
+            batch.discarded
+        );
+    }
+
+    #[test]
+    fn other_if_shapes_are_not_stepped() {
+        let check = |original: CreatureExport| {
+            let (_tmp, _, batch) = taken_run(&original, &original, inputs_wide(300, 5));
+            assert_eq!(batch.summary.taken_ifs, 0, "{:?}", batch.summary);
+            assert!(batch.candidates.iter().all(|c| !note(c, "step=taken")));
+            batch
+        };
+        // (a) a raw input on the branch.
+        let mut a = taken_fixture();
+        let i = edge(&a, "c-pos", "sub-if");
+        a.synapses[i].from_uuid = "input-3".into();
+        a.synapses[i].weight = 0.3;
+        a.neurons.retain(|n| n.uuid != "c-pos");
+        let a = sorted(a);
+        gate_candidate(&a).unwrap();
+        check(a);
+        // (b) an extra outward condition synapse.
+        let mut b = taken_fixture();
+        b.synapses
+            .push(synapse_of("sub-if", "body-if", 0.1, Some("condition")));
+        let b = sorted(b);
+        gate_candidate(&b).unwrap();
+        check(b);
+        // (c) a readout condition that changes sign.
+        let mut c = taken_fixture();
+        c.synapses.retain(|s| s.from_uuid != "one");
+        c.neurons.retain(|n| n.uuid != "one");
+        let c = sorted(c);
+        gate_candidate(&c).unwrap();
+        let batch = check(c);
+        assert!(
+            batch.summary.branch_skipped.is_some(),
+            "{:?}",
+            batch.summary
+        );
     }
 }

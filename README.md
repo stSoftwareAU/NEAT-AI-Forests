@@ -296,7 +296,7 @@ for backend and cost settings such as `--gpu=off` or `--cost=MSE`.
 
 ---
 
-### Readout refit (Issues #158, #161)
+### Readout refit (Issues #158, #161, #163)
 
 Each iteration whose incumbent (on that output) has not yet been through it
 runs the readout pass; its candidates enter the same cohort as that iteration's
@@ -310,7 +310,7 @@ nested-minimum formula reproduces the compiled network exactly (max abs error
 keeping them finite, within ±1e6 and never exactly zero. Where an `IF` source
 has equal positive and negative weights it steps that shared weight along the
 chain-loss gradient and writes the same value to both synapses, then refits
-the chain. Issue #161 adds two more candidates where the `IF` feeds only the chain
+the chain. Issue #161 adds two more candidate kinds (`one-sided` and `clamp`) where the `IF` feeds only the chain
 and has synapses on a branch that are not equal pairs. The pass tests on the
 cached rows whether the `IF` condition sum keeps one sign on every row; if the
 sign changes, or a row sits within a small tolerance of zero, it refuses and
@@ -322,8 +322,24 @@ chain; the dead side is untouched. `clamp` refits a two-input untyped `MINIMUM`
 or `MAXIMUM` of one raw input and one computed (non-input) source, whose only
 outward synapse lands on the `IF` on the live branch, refusing unless its formula
 reproduces its compiled activation exactly on the cached rows (a `NaN` row is a
-mismatch); its two weights and bias are refitted, then the chain. The candidates
-are `chain`, `pairs`, `one-sided` and one `clamp` per qualifying clamp. All use
+mismatch); its two weights and bias are refitted, then the chain. Issue #163
+adds `taken` under the same live-branch test (if the branch cannot be
+established the step is not offered). It looks for readout-only constant `IF`
+neurons: every outward synapse goes to the readout `IF` (none a condition) and
+there are exactly four inward synapses, a condition from a raw input, a
+condition from a constant, a `positive` synapse from a constant and a `negative`
+synapse from a constant. Its taken branch is `constant_activation × weight` plus
+the `IF` bias, and a change to it moves the readout by the sum of that `IF`'s
+outward weights on the live branch times the change. Each such `IF`'s formula
+must first reproduce its compiled activation on every cached row (a `NaN` row is
+a mismatch); a mismatched `IF` is skipped with the reason logged. One
+line-searched gradient step then moves the branch weights, each record
+contributing only to the weight of the branch it takes: a branch no record takes
+is not stepped, the step is never copied onto the untaken branch, and the equal
+outgoing pair, the condition weights and the `IF` bias are unchanged. Each
+weight stays finite, within ±1e6 and off zero, and the chain is then refitted.
+There is one `taken` candidate in all. The candidates
+are `chain`, `pairs`, `one-sided`, one `clamp` per qualifying clamp and `taken`. All use
 strategy `readout` and change only existing weights and biases; a losing candidate is never written. The
 pass is skipped once the full-corpus scorer has judged every one of its
 candidates on that incumbent, and reruns after the incumbent changes; while the
@@ -842,6 +858,7 @@ NEAT-AI-Forests/
 │   │   ├── refine.rs          # read trees back + refine their leaves (#140)
 │   │   ├── readout.rs         # MINIMUM readout chain + equal IF pair refit (#158)
 │   │   ├── readout/live.rs    # IF live-branch one-sided step + clamp refit (#161)
+│   │   ├── readout/taken.rs   # taken-branch step on readout-only constant IFs (#163)
 │   │   ├── refit.rs           # joint ridge refit of every leaf (#137)
 │   │   ├── report.rs          # journal economics report (#15)
 │   │   ├── residuals.rs       # residual extraction + sidecar (#4)

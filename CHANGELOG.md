@@ -7,6 +7,24 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
+- **Readout taken-branch refit (Issue #163).** The readout pass adds one `taken`
+  candidate, still strategy `readout`, still only overwriting existing weights
+  and biases (no neuron or synapse is added, removed or reordered) and still
+  judged only by the full-corpus scorer gate, so a losing candidate is never
+  written. It runs where the readout `IF` feeds only the chain and its condition
+  keeps one sign on every cached row (the #161 live-branch test; if the branch
+  cannot be established it is not offered). It targets readout-only constant
+  `IF` neurons: all outward synapses go to the readout `IF` (none a condition)
+  and exactly four come in, a condition from a raw input, a condition from a
+  constant, and a `positive` and a `negative` synapse from a constant. Each
+  `IF`'s formula must reproduce its compiled activation on every cached row (a
+  `NaN` row is a mismatch) or it is skipped with the reason logged. One
+  line-searched gradient step moves the branch weights, each record
+  contributing only to the weight of the branch it takes; an untaken branch is
+  not stepped or copied to, and the equal outgoing pair, condition weights and
+  `IF` bias are unchanged. Weights stay finite, within +/-1e6 and off zero, then
+  the chain is refitted. New module `forests/src/readout/taken.rs`.
+
 - **Readout live-branch and clamp refit (Issue #161).** The readout pass adds
   a `one-sided` candidate and one `clamp` candidate per qualifying clamp to
   `chain` and `pairs`, still strategy `readout`, still only

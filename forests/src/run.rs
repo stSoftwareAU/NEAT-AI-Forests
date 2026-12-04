@@ -1106,7 +1106,7 @@ pub fn run_forests(
                         let show =
                             |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x:.6}"));
                         log::detail(&format!(
-                            "readout: {} clamp(s), {} equal IF pair(s) on {} rows: SSE {:.6} → chain {} / pairs {} → live branch {}, {} one-sided synapse(s) {}, {} live clamp(s) {} → {} candidate(s) in {} ms",
+                            "readout: {} clamp(s), {} equal IF pair(s) on {} rows: SSE {:.6} → chain {} / pairs {} → live branch {}, {} one-sided synapse(s) {}, {} live clamp(s) {}, {} taken-branch IF(s) {} → {} candidate(s) in {} ms",
                             summary.links,
                             summary.pairs,
                             summary.rows,
@@ -1118,6 +1118,8 @@ pub fn run_forests(
                             show(summary.sse_one_sided),
                             summary.clamps,
                             show(summary.sse_clamp),
+                            summary.taken_ifs,
+                            show(summary.sse_taken),
                             readouts.len(),
                             readout_started.elapsed().as_millis()
                         ));
@@ -1126,6 +1128,9 @@ pub fn run_forests(
                         }
                         for why in &summary.clamp_skipped {
                             log::detail(&format!("readout: clamp skipped: {why}"));
+                        }
+                        for why in &summary.taken_skipped {
+                            log::detail(&format!("readout: taken-branch IF skipped: {why}"));
                         }
                     }
                     if readouts.is_empty() {
