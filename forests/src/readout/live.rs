@@ -5,7 +5,8 @@
 //! its output on any row. When the condition keeps one sign on every cached
 //! row, that side is the live branch. This module establishes it (and refuses,
 //! recording why, rather than guessing when the sign changes), then offers two
-//! candidates, each followed by a second chain refit:
+//! candidates, each followed by a second chain refit (the `taken` child module
+//! adds a third, Issue #163, from the branch established here):
 //!
 //! - a one-sided step on the live branch's synapses, leaving the dead side and
 //!   every equal positive/negative pair alone; and
@@ -20,6 +21,7 @@
 
 use neat_core::{SquashType, apply_limit_range};
 
+use super::taken;
 use super::{
     Fit, WEIGHT_LIMIT, accumulate, chain_eval, chain_forward_into, column_of, fit_chain,
     input_index, lm_fit, project, project_bias, short_id, squash_of, sse, to_f32, write_theta,
@@ -35,7 +37,7 @@ pub(super) enum Branch {
 }
 
 impl Branch {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Branch::Positive => "positive",
             Branch::Negative => "negative",
@@ -44,7 +46,7 @@ impl Branch {
 
     /// `true` when a synapse with this role feeds the branch. The kernel sums
     /// untyped synapses with the positive ones.
-    fn owns(self, role: Option<&str>) -> bool {
+    pub(super) fn owns(self, role: Option<&str>) -> bool {
         match self {
             Branch::Positive => matches!(role, Some("positive") | None),
             Branch::Negative => role == Some("negative"),
@@ -215,8 +217,11 @@ pub(super) fn live_candidates(
     candidates: &mut Vec<Candidate>,
     discarded: &mut Vec<(String, String)>,
 ) -> Result<(), String> {
-    let on_branch = |b: Branch| branch_synapses(fit, b);
-    if on_branch(Branch::Positive).is_empty() && on_branch(Branch::Negative).is_empty() {
+    let taken = taken::find(fit);
+    if branch_synapses(fit, Branch::Positive).is_empty()
+        && branch_synapses(fit, Branch::Negative).is_empty()
+        && taken.is_empty()
+    {
         return Ok(());
     }
     let branch = match live_branch(fit)? {
@@ -235,7 +240,7 @@ pub(super) fn live_candidates(
             refit_clamp(fit, &clamp, summary, candidates, discarded)?;
         }
     }
-    Ok(())
+    taken::taken_step(fit, &taken, branch, summary, candidates, discarded)
 }
 
 fn one_sided(
@@ -282,34 +287,19 @@ fn one_sided(
         }
         return Ok(());
     };
-    let new_weights: Vec<f64> = old
+    let edits: Vec<(usize, f64)> = live
         .iter()
+        .zip(&old)
         .zip(&step.g)
-        .map(|(w, g)| w - step.eta * g)
+        .map(|((&(i, _), w), g)| (i, w - step.eta * g))
         .collect();
-    let z2 = fit.shifted(&step.q, step.eta);
-    let theta2 = fit_chain(fit.theta1, fit.xs, &z2, fit.ys, fit.max_iterations);
-    let sse2 = sse(&theta2, fit.xs, &z2, fit.ys);
-    summary.sse_one_sided = Some(sse2);
-    let mut c = fit.creature.clone();
-    write_theta(&mut c, fit.chain, &theta2);
-    for (&(i, _), &w) in live.iter().zip(&new_weights) {
-        c.synapses[i].weight = w;
-    }
-    let id = short_id(format!(
-        "{}|{}|{}|one-sided|{theta2:?}|{new_weights:?}",
-        fit.checksum, fit.output, fit.corpus_identity
-    ));
-    let notes = vec![
+    let head = vec![
         "step=one-sided".into(),
         format!("branch={}", branch.name()),
         format!("synapses={n}"),
-        format!("eta={}", step.eta),
-        format!("links={}", fit.chain.links.len()),
-        format!("rows={}", fit.rows),
-        format!("corpus={}", fit.corpus_identity),
     ];
-    fit.offer(c, id, "one-sided", sse2, notes, candidates, discarded);
+    summary.sse_one_sided =
+        Some(fit.offer_step("one-sided", head, &step, &edits, candidates, discarded));
     Ok(())
 }
 
