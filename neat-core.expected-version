@@ -117,4 +117,9 @@
 # needed. Verified against the pinned v0.27.2 with
 # `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 # and `cargo test --workspace --all-features --locked`, which both pass.
-0.27.2
+# 0.27.2 -> 0.30.1 (compaction family acceptance, core #780): the standard
+# family pin synchronisation selects Rebase v0.1.17 and its released core
+# v0.30.1 dependency. Forests still uses shared construction, validation and
+# activation, with no local compaction pass. The 0.28-0.30 compatibility span
+# is verified by the full quality gate, including real-scorer integration.
+0.30.1
