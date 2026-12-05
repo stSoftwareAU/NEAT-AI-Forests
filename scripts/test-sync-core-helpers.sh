@@ -22,7 +22,7 @@ if [[ ! -x "${SYNC}" ]]; then
 fi
 
 # The copied helpers, and the only endpoints the script is allowed to read.
-HELPERS="runlib.sh family-pins.sh"
+HELPERS="runlib.sh family-pins.sh cargo-build-cleanup.sh"
 endpoint_for() {
   printf 'repos/stSoftwareAU/NEAT-AI-core/contents/scripts/%s?ref=Develop' "$1"
 }
@@ -123,13 +123,13 @@ make_ok_shim() {
 SHIM_OK="$(make_ok_shim ok)"
 
 echo "=== both stale copies are refreshed byte-for-byte ==="
-SANDBOX="$(make_sandbox "runlib.sh family-pins.sh")"
+SANDBOX="$(make_sandbox "runlib.sh family-pins.sh cargo-build-cleanup.sh")"
 OUT="$(PATH="${SHIM_OK}:${REAL_PATH}" bash "${SANDBOX}/scripts/sync-core-helpers.sh")" &&
   RC=0 || RC=$?
 assert_eq "refresh exits 0" "0" "${RC}"
 for helper in ${HELPERS}; do
   assert_eq "refresh says it rewrote scripts/${helper}" "0" \
-    "$(printf '%s' "${OUT}" | grep -q "scripts/${helper} refreshed from"; echo $?)"
+    "$(grep -q "scripts/${helper} refreshed from" <<<"${OUT}"; echo $?)"
   assert_eq "scripts/${helper} is byte-identical to the canonical file" "0" \
     "$(cmp -s "${WORK_DIR}/canonical-${helper}" "${SANDBOX}/scripts/${helper}"; echo $?)"
   assert_eq "refreshed scripts/${helper} stays executable" "yes" \
@@ -145,7 +145,7 @@ assert_eq "partial refresh exits 0" "0" "${RC}"
 assert_eq "family-pins.sh is refreshed" "0" \
   "$(cmp -s "${WORK_DIR}/canonical-family-pins.sh" "${SANDBOX}/scripts/family-pins.sh"; echo $?)"
 assert_eq "runlib.sh reports the match" "0" \
-  "$(printf '%s' "${OUT}" | grep -q 'scripts/runlib.sh already matches'; echo $?)"
+  "$(grep -q 'scripts/runlib.sh already matches' <<<"${OUT}"; echo $?)"
 
 echo ""
 echo "=== matching copies are left alone ==="
@@ -156,7 +156,7 @@ OUT="$(PATH="${SHIM_OK}:${REAL_PATH}" bash "${SANDBOX}/scripts/sync-core-helpers
 assert_eq "no-op exits 0" "0" "${RC}"
 for helper in ${HELPERS}; do
   assert_eq "no-op reports the match for ${helper}" "0" \
-    "$(printf '%s' "${OUT}" | grep -q "scripts/${helper} already matches"; echo $?)"
+    "$(grep -q "scripts/${helper} already matches" <<<"${OUT}"; echo $?)"
 done
 assert_eq "no-op leaves the file unchanged" "${BEFORE}" \
   "$(cat "${SANDBOX}/scripts/family-pins.sh")"
@@ -246,7 +246,7 @@ for tool in bash mktemp head cat cmp chmod rm dirname; do
 done
 assert_eq "the curated PATH really has no gh" "1" \
   "$(PATH="${NO_GH_PATH}" command -v gh >/dev/null 2>&1; echo $?)"
-SANDBOX="$(make_sandbox "runlib.sh family-pins.sh")"
+SANDBOX="$(make_sandbox "runlib.sh family-pins.sh cargo-build-cleanup.sh")"
 PATH="${NO_GH_PATH}" bash "${SANDBOX}/scripts/sync-core-helpers.sh" \
   >/dev/null 2>"${WORK_DIR}/nogh.err" && RC=0 || RC=$?
 assert_eq "a missing gh exits non-zero" "1" "${RC}"

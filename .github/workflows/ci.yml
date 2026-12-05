@@ -255,6 +255,7 @@ jobs:
             Cargo.lock
             scripts/runlib.sh
             scripts/family-pins.sh
+            scripts/cargo-build-cleanup.sh
           )
           if git diff --quiet -- "${SYNCED_PATHS[@]}"; then
             echo "Version is already ahead of ${BASE_REF}, the family pins are on" \
@@ -274,7 +275,7 @@ jobs:
           if git diff -U0 -- forests/Cargo.toml | grep -q '^+.*tag = "v'; then
             parts+=("move the family pins to the latest releases")
           fi
-          if ! git diff --quiet -- scripts/runlib.sh scripts/family-pins.sh; then
+          if ! git diff --quiet -- scripts/runlib.sh scripts/family-pins.sh scripts/cargo-build-cleanup.sh; then
             parts+=("refresh the NEAT-AI-core helpers")
           fi
           if [ ${#parts[@]} -eq 0 ]; then

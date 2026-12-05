@@ -5,6 +5,9 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ## [Unreleased]
 
+- Reclaim owned Rust build output after install, quality and scripted build runs,
+  while retaining shared targets and installed executables.
+
 ### Added
 
 - **Readout taken-branch refit (Issue #163).** The readout pass adds one `taken`

@@ -23,9 +23,9 @@ if [ "$#" -lt 1 ]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BIN="${FORESTS_BIN:-$ROOT/target/release/neat_ai_forests}"
-if [ ! -x "$BIN" ]; then
-  (cd "$ROOT" && cargo build --release -q)
+BIN="${FORESTS_BIN:-}"
+if [ -z "$BIN" ]; then
+  BIN="$(cd "$ROOT" && ./scripts/runlib.sh)"
 fi
 
 reports=()

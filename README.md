@@ -981,3 +981,17 @@ normal NEAT evolution
                        NEAT-AI-scorer
                        decides what survives
 ```
+
+### Automatic Rust build cleanup
+
+`scripts/runlib.sh` and `scripts/cargo-build-cleanup.sh` are canonical
+[NEAT-AI-core helpers](https://github.com/stSoftwareAU/NEAT-AI-core/tree/Develop/scripts),
+refreshed together without downstream edits. Target resolution requires `jq`;
+active builds are protected with `flock` or Perl. Install and local quality runs
+use private, locked build output and reclaim it after success, failure or a
+handled interruption. A later run reclaims up to 32 abandoned owned runs;
+active descendants retain their lock. Installed binaries, explicit Cargo targets,
+configured shared targets, unmarked existing targets, training data and checkpoints
+are preserved. Cleanup reports reclaimed bytes or why output was retained.
+Direct manual `cargo` commands remain caller-owned; use the helper wrapper for
+the same lifecycle: `bash scripts/cargo-build-cleanup.sh "$PWD" -- cargo test`.

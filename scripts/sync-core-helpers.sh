@@ -28,7 +28,7 @@ SOURCE_REPO="stSoftwareAU/NEAT-AI-core"
 SOURCE_REF="Develop"
 # The copied helpers, in the order they are refreshed. bash 3.2 has no
 # associative arrays, so this is a plain list of repository-relative paths.
-SOURCE_PATHS="scripts/runlib.sh scripts/family-pins.sh"
+SOURCE_PATHS="scripts/runlib.sh scripts/family-pins.sh scripts/cargo-build-cleanup.sh"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 

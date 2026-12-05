@@ -9,13 +9,15 @@
 #     that fails on every invocation is what makes that an assertion rather
 #     than an inference;
 #   * a first install writes ~/.cargo/bin/neat_ai_forests and
-#     .neat_ai_forests.version, removes target/, and prints the bin path;
-#   * a failed build keeps target/ and leaves the installed artefact and its
+#     .neat_ai_forests.version, cleans owned scratch, and prints the bin path;
+#   * a failed build preserves unowned target/ and leaves the installed artefact and its
 #     stamp untouched.
 #
 # No real cargo build ever runs: a shim answers `cargo metadata` and fabricates
 # the binary a build would have produced.
 set -euo pipefail
+# Isolate fixture ownership from an enclosing managed quality run.
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR NEAT_CARGO_CLEANUP_ROOT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source-path=SCRIPTDIR
@@ -40,6 +42,26 @@ crate_version() {
   awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }' "${REPO_ROOT}/forests/Cargo.toml"
 }
 
+install_toolchain_shims() {
+  local bin_dir="$1"
+  mkdir -p "${bin_dir}"
+  cat >"${bin_dir}/rustc" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-vV" ]]; then
+  printf 'rustc 1.99.0 (b940084d7 2026-09-28)\nbinary: rustc\ncommit-hash: b940084d7\ncommit-date: 2026-09-28\nhost: x86_64-unknown-linux-gnu\nrelease: 1.99.0\nLLVM version: 21.1.0\n'
+  exit 0
+fi
+echo "rustc 1.99.0 (b940084d7 2026-09-28)"
+EOF
+  chmod +x "${bin_dir}/rustc"
+  cat >"${bin_dir}/rustup" <<'EOF'
+#!/usr/bin/env bash
+echo "UNEXPECTED rustup: $*" >&2
+exit 98
+EOF
+  chmod +x "${bin_dir}/rustup"
+}
+
 # A cargo shim that records every invocation and refuses all of them.
 install_refusing_shim() {
   local bin_dir="$1" log="$2"
@@ -51,6 +73,7 @@ echo "UNEXPECTED cargo: \$*" >&2
 exit 99
 EOF
   chmod +x "${bin_dir}/cargo"
+  install_toolchain_shims "${bin_dir}"
 }
 
 # A cargo shim that answers metadata for the fixture crate and fabricates the
@@ -75,15 +98,17 @@ if [[ "\${1:-}" == "build" ]]; then
     echo "error: could not compile ${CRATE}" >&2
     exit ${build_rc}
   fi
-  mkdir -p "${fixture}/target/release"
-  printf 'fresh build\n' >"${fixture}/target/release/${CRATE}"
-  chmod +x "${fixture}/target/release/${CRATE}"
+  target="\${CARGO_TARGET_DIR:-${fixture}/target}"
+  mkdir -p "\${target}/release"
+  printf 'fresh build\n' >"\${target}/release/${CRATE}"
+  chmod +x "\${target}/release/${CRATE}"
   exit 0
 fi
 echo "UNEXPECTED cargo: \$*" >&2
 exit 99
 EOF
   chmod +x "${bin_dir}/cargo"
+  install_toolchain_shims "${bin_dir}"
 }
 
 # A throwaway crate with this repository's manifest shape. Echoes its path.
@@ -147,7 +172,7 @@ assert_eq "the binary is installed under CARGO_HOME/bin" "fresh build" \
   "$(cat "${SANDBOX}/.cargo/bin/${CRATE}" 2>/dev/null || echo MISSING)"
 assert_eq "the stamp records the crate version" "1.2.3" \
   "$(cat "${SANDBOX}/.cargo/bin/.${CRATE}.version" 2>/dev/null || echo MISSING)"
-assert_eq "target/ is removed after a successful install" "gone" \
+assert_eq "unowned pre-existing target/ is preserved after install" "present" \
   "$(test -d "${FIXTURE}/target" && echo present || echo gone)"
 
 echo ""
