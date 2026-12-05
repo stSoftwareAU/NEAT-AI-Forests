@@ -7,6 +7,9 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- Reclaim owned Rust build output after install, quality and scripted build runs,
+  while retaining shared targets and installed executables.
+
 - Synchronise the released family dependencies to `neat-core v0.30.1` and
   `neat-ai-rebase v0.1.17`. Both dependencies resolve one core instance. Core
   `v0.30.2` remains held until Rebase publishes a matching release; Forests'
