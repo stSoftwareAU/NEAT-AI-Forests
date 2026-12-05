@@ -32,17 +32,35 @@ The committed manifest and lockfile resolve one copy of core:
 
 | Dependency | Release | Locked commit |
 |---|---|---|
-| `neat-core` | `v0.27.4` | `7210715630814612b4848b3ecd5dd11d7f0a3060` |
-| `neat-ai-rebase` | `v0.1.16` | `c6ccd746f90cc5bdccf706f4c26deaec0b810687` |
+| `neat-core` | `v0.30.1` | `d5f2394b54fee729b071c847e61dbf540a66fbec` |
+| `neat-ai-rebase` | `v0.1.17` | `f009c4584f7043bf1b7adb83e06a50af2626c0c2` |
 
 Core's [API publication issue #779](https://github.com/stSoftwareAU/NEAT-AI-core/issues/779)
 closed on 1 December 2026. Both pins are published releases. As checked on
-5 December 2026, Rebase `v0.1.16` is its latest release; core has newer releases
-up to `v0.30.1`. Forests intentionally holds core at the version used by the
+5 December 2026, Rebase `v0.1.17` is its latest release; core has the newer
+`v0.30.2` release. Forests intentionally holds core at the version used by the
 released Rebase dependency. Advancing core alone would introduce two core
 types in the dependency graph. Follow the existing
 [dependency update procedure](../CONTRIBUTING.md), including
 `scripts/hold-core-pin.sh`, when Rebase publishes an updated compatible pin.
+
+The family-acceptance synchronisation moved the earlier `v0.27.4` / `v0.1.16`
+pair using `scripts/family-pins.sh` followed by `scripts/hold-core-pin.sh`.
+The first script selected core `v0.30.2`; the second correctly held it at
+`v0.30.1`, leaving one core in the lockfile. Rebase's proposed `v0.1.18`
+update is not a released dependency and is not used here. Once a matching
+release is published, the same standard synchronisation can advance both
+pins without a local fallback or graph rewrite.
+
+The updated pair passed `./quality.sh` on 5 December 2026 with
+`NEAT_SCORER_BIN` pointing to the actual scorer binary: shell contracts,
+dependency audit, strict clippy, the full Rust suite including all seven
+real-scorer tests, and rustdoc passed. The checked-in Rust `1.99.0` toolchain
+was used. Actionlint passed locally; markdownlint remained a CI check because
+its executable was unavailable. The scorer retained its released core
+`v0.27.8` pin, so the integration check also covers mixed released producer
+and scorer versions. This is compatibility and score-acceptance evidence,
+not a claim that core `v0.30.2` is deployed through Forests already.
 
 The `Depends on #812` worker record in issue #153 names a Forests issue, while
 the preceding deferral describes core PR #812. It must not be interpreted as

@@ -5,6 +5,13 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Synchronise the released family dependencies to `neat-core v0.30.1` and
+  `neat-ai-rebase v0.1.17`. Both dependencies resolve one core instance. Core
+  `v0.30.2` remains held until Rebase publishes a matching release; Forests'
+  existing grafting and authoritative scoring strategy are unchanged.
+
 ### Added
 
 - **Readout taken-branch refit (Issue #163).** The readout pass adds one `taken`
