@@ -1,0 +1,78 @@
+# Compaction migration audit
+
+This is the Forests audit for [issue #153](https://github.com/stSoftwareAU/NEAT-AI-Forests/issues/153),
+under the [family migration contract](https://github.com/stSoftwareAU/NEAT-AI-core/issues/775).
+It covers Forests `1f521eee0b1ba918a1eb2a2afac4b0950113cb61`.
+
+## Ownership and existing paths
+
+Forests has no whole-creature compaction or structural cleanup implementation
+to replace. Adding compaction to these paths would change existing behaviour,
+which is outside this migration.
+
+| Path | Existing operation | Compaction decision |
+|---|---|---|
+| `graft::graft_patch` | Builds canonical `IfNodeSpec` values and dispatches to `neat_core::graft_if_nodes` and `graft_relay_node`; validates the result with core | Keep the existing shared construction and validation |
+| `refine` | Discovers existing trees and adds child corrections through grafting | No deletion or cleanup to migrate |
+| `refit`, `readout` | Adjust existing weights and biases under their scoring strategy | Preserve the existing strategy; no compaction call |
+| `enhancements` | Files accepted patches with Rebase's `PatchLog` | No local graph rewrite |
+| `promote` | Serialises candidates, requests authoritative scoring and accepts verified improvements | `cleanup` removes temporary directories, not neurons |
+| `baseline` | Serialises the incumbent through `neat_core::creature_to_json` | The local variable named `compact` is JSON text, not a compacted graph |
+| `learnings/prune` | Prunes the learnings journal | Not creature pruning |
+
+The neuron/synapse removals in `graft.rs` and `readout.rs` belong to test
+fixtures, not production compaction. Existing construction, validation,
+authoritative score acceptance and scheduling remain unchanged. Future
+compaction rules belong to core, following the family contract. Producer
+zero-edge work is separately tracked by [issue #160](https://github.com/stSoftwareAU/NEAT-AI-Forests/issues/160).
+
+## Released dependencies
+
+The committed manifest and lockfile resolve one copy of core:
+
+| Dependency | Release | Locked commit |
+|---|---|---|
+| `neat-core` | `v0.27.4` | `7210715630814612b4848b3ecd5dd11d7f0a3060` |
+| `neat-ai-rebase` | `v0.1.16` | `c6ccd746f90cc5bdccf706f4c26deaec0b810687` |
+
+Core's [API publication issue #779](https://github.com/stSoftwareAU/NEAT-AI-core/issues/779)
+closed on 1 December 2026. Both pins are published releases. As checked on
+5 December 2026, Rebase `v0.1.16` is its latest release; core has newer releases
+up to `v0.30.1`. Forests intentionally holds core at the version used by the
+released Rebase dependency. Advancing core alone would introduce two core
+types in the dependency graph. Follow the existing
+[dependency update procedure](../CONTRIBUTING.md), including
+`scripts/hold-core-pin.sh`, when Rebase publishes an updated compatible pin.
+
+The `Depends on #812` worker record in issue #153 names a Forests issue, while
+the preceding deferral describes core PR #812. It must not be interpreted as
+evidence of an outstanding Forests implementation dependency.
+
+## Verification record
+
+On 5 December 2026, against the audited revision:
+
+- `scripts/check-neat-core-version.sh`: passed; core `0.27.4` is compatible
+  with the handled `0.27.2` baseline.
+- `scripts/hold-core-pin.sh`: passed without changes; one core is locked.
+- `scripts/test-check-neat-core-version.sh`: 20 passed, 0 failed.
+- `scripts/test-hold-core-pin.sh`: 21 passed, 0 failed.
+- `cargo fmt --all -- --check`: passed.
+- `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+  -D clippy::filter_next -D clippy::collapsible_if`: passed.
+- `cargo test --workspace --all-features --locked`, using the repository's
+  Rust `1.99.0` pin: 271 unit tests, 27 other integration tests, two TypeScript
+  parity fixtures and two doctests passed. Seven real-scorer tests returned
+  early because their external binary was unavailable; they are not counted
+  as scoring verification.
+- `quality.sh`: stopped at its required `shellcheck` prerequisite because
+  that executable was unavailable in the audit environment.
+
+This record does not claim family acceptance. Real-scorer mixed-producer checks
+and performance verification remain to be run. The real-scorer suite explicitly
+skips when its binary is missing; a green skipped run is not scoring evidence.
+
+No runtime code or dependency changes result from this audit, so it adds no
+FFI/serialisation overhead and needs no runtime rollback. Any later dependency
+upgrade remains independently revertible through the normal release-pin
+procedure. Do not close the family acceptance gate on this audit alone.
