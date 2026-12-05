@@ -70,8 +70,10 @@ On 5 December 2026, against the audited revision:
   passed all seven real-scorer tests with no skips. The scorer used its released
   core `v0.27.8` pin while Forests used `v0.27.4`, exercising mixed producer
   artifacts, graft/parity checks and full-corpus promotion acceptance.
-- `quality.sh`: stopped at its required `shellcheck` prerequisite because
-  that executable was unavailable in the audit environment.
+- `quality.sh` prerequisites were installed after the first attempt. Shellcheck,
+  all 98 shell contract assertions, codespell and the dependency advisory,
+  licence and source checks passed. Optional `markdownlint-cli2` and
+  `actionlint` were unavailable locally; CI runs those checks.
 
 This record does not claim family acceptance. Representative release-build
 performance verification remains to be run; the real-scorer check used a debug
