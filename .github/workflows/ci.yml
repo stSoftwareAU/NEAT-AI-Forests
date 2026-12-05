@@ -340,6 +340,9 @@ jobs:
       - name: Check scripts/runlib.sh already-installed contract
         run: ./scripts/test-runlib.sh
 
+      - name: Check owned Rust build cleanup
+        run: ./scripts/test-build-cleanup.sh
+
       - name: Check the NEAT-AI-core helper refresh contract
         run: ./scripts/test-sync-core-helpers.sh
 
