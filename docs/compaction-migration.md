@@ -72,8 +72,10 @@ On 5 December 2026, against the audited revision:
   artifacts, graft/parity checks and full-corpus promotion acceptance.
 - `quality.sh` prerequisites were installed after the first attempt. Shellcheck,
   all 98 shell contract assertions, codespell and the dependency advisory,
-  licence and source checks passed. Optional `markdownlint-cli2` and
-  `actionlint` were unavailable locally; CI runs those checks.
+  licence and source checks passed. The complete gate then exited zero,
+  including strict clippy, the full suite with the real scorer and rustdoc.
+  Optional `markdownlint-cli2` and `actionlint` were unavailable locally;
+  CI runs those checks.
 
 This record does not claim family acceptance. Representative release-build
 performance verification remains to be run; the real-scorer check used a debug
