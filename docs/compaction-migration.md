@@ -65,12 +65,18 @@ On 5 December 2026, against the audited revision:
   parity fixtures and two doctests passed. Seven real-scorer tests returned
   early because their external binary was unavailable; they are not counted
   as scoring verification.
+- A subsequent `NEAT_SCORER_BIN=/workspace/NEAT-AI-scorer/target/debug/rust_scorer
+  cargo test --workspace --all-features --locked --test real_scorer -- --nocapture`
+  passed all seven real-scorer tests with no skips. The scorer used its released
+  core `v0.27.8` pin while Forests used `v0.27.4`, exercising mixed producer
+  artifacts, graft/parity checks and full-corpus promotion acceptance.
 - `quality.sh`: stopped at its required `shellcheck` prerequisite because
   that executable was unavailable in the audit environment.
 
-This record does not claim family acceptance. Real-scorer mixed-producer checks
-and performance verification remain to be run. The real-scorer suite explicitly
-skips when its binary is missing; a green skipped run is not scoring evidence.
+This record does not claim family acceptance. Representative release-build
+performance verification remains to be run; the real-scorer check used a debug
+binary and is correctness evidence only. The real-scorer suite explicitly skips
+when its binary is missing; a green skipped run is not scoring evidence.
 
 No runtime code or dependency changes result from this audit, so it adds no
 FFI/serialisation overhead and needs no runtime rollback. Any later dependency
