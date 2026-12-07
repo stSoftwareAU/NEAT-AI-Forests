@@ -26,33 +26,37 @@ authoritative score acceptance and scheduling remain unchanged. Future
 compaction rules belong to core, following the family contract. Producer
 zero-edge work is separately tracked by [issue #160](https://github.com/stSoftwareAU/NEAT-AI-Forests/issues/160).
 
-## Released dependencies
+## Released dependencies (7 December 2026)
 
 The committed manifest and lockfile resolve one copy of core:
 
 | Dependency | Release | Locked commit |
 |---|---|---|
-| `neat-core` | `v0.30.1` | `d5f2394b54fee729b071c847e61dbf540a66fbec` |
-| `neat-ai-rebase` | `v0.1.17` | `f009c4584f7043bf1b7adb83e06a50af2626c0c2` |
+| `neat-core` | `v0.30.2` | `ca0a73d326567799f5bf024bb17f68c9d7339ce4` |
+| `neat-ai-rebase` | `v0.1.18` | `17fc412b1cd47edbdbe05e1a0ff5c369fa0ded59` |
 
 Core's [API publication issue #779](https://github.com/stSoftwareAU/NEAT-AI-core/issues/779)
-closed on 1 December 2026. Both pins are published releases. As checked on
-5 December 2026, Rebase `v0.1.17` is its latest release; core has the newer
-`v0.30.2` release. Forests intentionally holds core at the version used by the
+closed on 1 December 2026. Both pins are published releases: core
+[`v0.30.2`](https://github.com/stSoftwareAU/NEAT-AI-core/releases/tag/v0.30.2)
+was published at 04:02 UTC on 5 December, and Rebase
+[`v0.1.18`](https://github.com/stSoftwareAU/NEAT-AI-Rebase/releases/tag/v0.1.18)
+at 09:08 UTC that day. Forests intentionally holds core at the version used by the
 released Rebase dependency. Advancing core alone would introduce two core
 types in the dependency graph. Follow the existing
 [dependency update procedure](../CONTRIBUTING.md), including
 `scripts/hold-core-pin.sh`, when Rebase publishes an updated compatible pin.
 
-The family-acceptance synchronisation moved the earlier `v0.27.4` / `v0.1.16`
+The first family-acceptance synchronisation moved the earlier `v0.27.4` / `v0.1.16`
 pair using `scripts/family-pins.sh` followed by `scripts/hold-core-pin.sh`.
 The first script selected core `v0.30.2`; the second correctly held it at
-`v0.30.1`, leaving one core in the lockfile. Rebase's proposed `v0.1.18`
-update is not a released dependency and is not used here. Once a matching
-release is published, the same standard synchronisation can advance both
-pins without a local fallback or graph rewrite.
+`v0.30.1`, leaving one core in the lockfile. At that check, Rebase's proposed
+`v0.1.18` was not yet released and was not used. That release subsequently
+published, and the merged family sync at `656db05` advanced both pins without
+a local fallback or graph rewrite to the
+pair in the table above. The historical verification below refers to the
+earlier pair; it is not verification of the current pair.
 
-The updated pair passed `./quality.sh` on 5 December 2026 with
+The earlier `v0.30.1` / `v0.1.17` pair passed `./quality.sh` on 5 December 2026 with
 `NEAT_SCORER_BIN` pointing to the actual scorer binary: shell contracts,
 dependency audit, strict clippy, the full Rust suite including all seven
 real-scorer tests, and rustdoc passed. The checked-in Rust `1.99.0` toolchain
@@ -95,9 +99,12 @@ On 5 December 2026, against the audited revision:
   Optional `markdownlint-cli2` and `actionlint` were unavailable locally;
   CI runs those checks.
 
-This record does not claim family acceptance. Representative release-build
-performance verification remains to be run; the real-scorer check used a debug
-binary and is correctness evidence only. The real-scorer suite explicitly skips
+This record does not claim family acceptance. A subsequent
+[release-build comparison](compaction-release-performance.md) records the
+7 December synthetic measurements and mixed-version authoritative scores.
+Its overlapping timing ranges do not establish no regression; controlled
+performance acceptance remains outstanding. The earlier real-scorer check used
+a debug binary and is correctness evidence only. The real-scorer suite explicitly skips
 when its binary is missing; a green skipped run is not scoring evidence.
 
 No runtime code or dependency changes result from this audit, so it adds no
