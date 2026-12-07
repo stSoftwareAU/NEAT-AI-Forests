@@ -241,8 +241,8 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "neat-ai-rebase"
-version = "0.1.19"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-Rebase?tag=v0.1.19#8e84cd03937d1f023a02fab22e89d5373f0bcd86"
+version = "0.1.20"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-Rebase?tag=v0.1.20#6cf70dc480ca63a45275b6777073cbd966f7d5bd"
 dependencies = [
  "clap",
  "neat-core",
@@ -253,8 +253,8 @@ dependencies = [
 
 [[package]]
 name = "neat-core"
-version = "0.31.1"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.31.1#dcb1b96bc530b3818a727413c133b6241a3031c1"
+version = "0.31.2"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.31.2#1e2386b32104733ffd5400d004e4c40621905477"
 dependencies = [
  "serde",
  "serde_json",
