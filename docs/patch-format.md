@@ -191,8 +191,8 @@ Nothing pre-existing is rewritten: the clamps stay where evolution put them, and
 on a record where a clamp binds the correction is capped rather than applied —
 the scorer sees that and judges the candidate on it. The walk descends only
 where the choice of source is unambiguous (exactly one source that is neither an
-input nor a constant), refuses `MEAN` (its divisor counts the synapses) and
-`HYPOT` (not linear in any source), refuses a point-wise neuron found *behind* a
+input nor a constant), refuses `MEAN` (its divisor counts the synapses),
+refuses a point-wise neuron found *behind* a
 clamp (residuals were never measured in its pre-squash space), and stops after
 eight aggregates. Each refusal is a `GraftError::NoGraftAnchor` or
 `UnsupportedOutputSquash` naming what it found.

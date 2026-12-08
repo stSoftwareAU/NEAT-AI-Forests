@@ -126,7 +126,7 @@ pub enum GraftError {
     OutputsNotLast,
     /// NEAT-AI-core refused to compile the result.
     Compile(String),
-    /// The target output neuron is an aggregate (MEAN/HYPOT…) whose activation
+    /// The target output neuron is an aggregate (such as MEAN) whose activation
     /// is neither additive in an extra synapse nor linear in the source it
     /// selects, so there is nothing to walk past either (Issue #58).
     UnsupportedOutputSquash(String),
@@ -665,9 +665,7 @@ pub(crate) fn resolve_anchor(
         }
         if squash.is_aggregate() {
             if !matches!(squash, SquashType::Minimum | SquashType::Maximum) {
-                // MEAN divides by a synapse count the graft would change;
-                // HYPOT is not linear in any source. Neither can be added to
-                // or walked past.
+                // MEAN divides by a synapse count the graft would change.
                 return Err(GraftError::UnsupportedOutputSquash(name.to_string()));
             }
             let mut sources = incumbent
