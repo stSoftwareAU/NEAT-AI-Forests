@@ -26,41 +26,52 @@ authoritative score acceptance and scheduling remain unchanged. Future
 compaction rules belong to core, following the family contract. Producer
 zero-edge work is separately tracked by [issue #160](https://github.com/stSoftwareAU/NEAT-AI-Forests/issues/160).
 
-## Released dependencies
+## Released dependencies (8 December 2026)
 
 The committed manifest and lockfile resolve one copy of core:
 
 | Dependency | Release | Locked commit |
 |---|---|---|
-| `neat-core` | `v0.30.1` | `d5f2394b54fee729b071c847e61dbf540a66fbec` |
-| `neat-ai-rebase` | `v0.1.17` | `f009c4584f7043bf1b7adb83e06a50af2626c0c2` |
+| `neat-core` | `v0.31.8` | `bc52acadd2f5ad9052c6d0d66ed06bba8c306bd8` |
+| `neat-ai-rebase` | `v0.1.22` | `1659f5b115c2ff3d8fdfc07cb2a4ac34fe65fdc4` |
 
 Core's [API publication issue #779](https://github.com/stSoftwareAU/NEAT-AI-core/issues/779)
-closed on 1 December 2026. Both pins are published releases. As checked on
-5 December 2026, Rebase `v0.1.17` is its latest release; core has the newer
-`v0.30.2` release. Forests intentionally holds core at the version used by the
-released Rebase dependency. Advancing core alone would introduce two core
-types in the dependency graph. Follow the existing
+closed on 1 December 2026. Both pins are published releases: core
+[`v0.31.8`](https://github.com/stSoftwareAU/NEAT-AI-core/releases/tag/v0.31.8)
+was published at 10:22 UTC on 7 December, and Rebase
+[`v0.1.22`](https://github.com/stSoftwareAU/NEAT-AI-Rebase/releases/tag/v0.1.22)
+at 10:39 UTC that day. Rebase `v0.1.22` locks the same core commit, so
+Forests carries one core type. Forests intentionally holds core at the version
+used by the released Rebase dependency. Advancing core alone would introduce
+two core types in the dependency graph. Follow the existing
 [dependency update procedure](../CONTRIBUTING.md), including
 `scripts/hold-core-pin.sh`, when Rebase publishes an updated compatible pin.
 
-The family-acceptance synchronisation moved the earlier `v0.27.4` / `v0.1.16`
-pair using `scripts/family-pins.sh` followed by `scripts/hold-core-pin.sh`.
-The first script selected core `v0.30.2`; the second correctly held it at
-`v0.30.1`, leaving one core in the lockfile. Rebase's proposed `v0.1.18`
-update is not a released dependency and is not used here. Once a matching
-release is published, the same standard synchronisation can advance both
-pins without a local fallback or graph rewrite.
+The pins reached this pair in three steps. The first family-acceptance
+synchronisation moved the earlier `v0.27.4` / `v0.1.16` pair using
+`scripts/family-pins.sh` followed by `scripts/hold-core-pin.sh`: the first
+script selected core `v0.30.2`, and the second correctly held it at `v0.30.1`
+because Rebase `v0.1.18` was not yet released. The family sync at `656db05`
+then advanced both pins to `v0.30.2` / `v0.1.18`, the pair measured in the
+[release-build comparison](compaction-release-performance.md). Finally
+[PR #171](https://github.com/stSoftwareAU/NEAT-AI-Forests/pull/171)
+(`faed09e`) moved them to the pair in the table above. That move crossed
+core's breaking `0.31` boundary, where core #830 removed the `HYPOT` and
+`HYPOTv2` squash names; `neat-core.expected-version` acknowledges it with the
+`0.31.1` baseline. Its only Forests source change is to two comments in
+`forests/src/graft.rs` that no longer name `HYPOT`: no compaction call,
+construction, IF semantics, scorer acceptance or scheduling changed. None of
+these moves used a local fallback or graph rewrite.
 
-The updated pair passed `./quality.sh` on 5 December 2026 with
-`NEAT_SCORER_BIN` pointing to the actual scorer binary: shell contracts,
-dependency audit, strict clippy, the full Rust suite including all seven
-real-scorer tests, and rustdoc passed. The checked-in Rust `1.99.0` toolchain
-was used. Actionlint passed locally; markdownlint remained a CI check because
-its executable was unavailable. The scorer retained its released core
+The earlier `v0.30.1` / `v0.1.17` pair passed `./quality.sh` on 5 December
+2026 with `NEAT_SCORER_BIN` pointing to the actual scorer binary: shell
+contracts, dependency audit, strict clippy, the full Rust suite including all
+seven real-scorer tests, and rustdoc passed. The checked-in Rust `1.99.0`
+toolchain was used. Actionlint passed locally; markdownlint remained a CI check
+because its executable was unavailable. The scorer retained its released core
 `v0.27.8` pin, so the integration check also covers mixed released producer
-and scorer versions. This is compatibility and score-acceptance evidence,
-not a claim that core `v0.30.2` is deployed through Forests already.
+and scorer versions. The verification of the current pair is recorded under
+[Verification at the current pins](#verification-at-the-current-pins).
 
 The `Depends on #812` worker record in issue #153 names a Forests issue, while
 the preceding deferral describes core PR #812. It must not be interpreted as
@@ -95,12 +106,50 @@ On 5 December 2026, against the audited revision:
   Optional `markdownlint-cli2` and `actionlint` were unavailable locally;
   CI runs those checks.
 
-This record does not claim family acceptance. Representative release-build
-performance verification remains to be run; the real-scorer check used a debug
-binary and is correctness evidence only. The real-scorer suite explicitly skips
+This record does not claim family acceptance. A subsequent
+[release-build comparison](compaction-release-performance.md) records the
+7 December synthetic measurements and mixed-version authoritative scores.
+Its overlapping timing ranges do not establish no regression; controlled
+performance acceptance remains outstanding. The earlier real-scorer check used
+a debug binary and is correctness evidence only. The real-scorer suite explicitly skips
 when its binary is missing; a green skipped run is not scoring evidence.
 
 No runtime code or dependency changes result from this audit, so it adds no
 FFI/serialisation overhead and needs no runtime rollback. Any later dependency
 upgrade remains independently revertible through the normal release-pin
 procedure. Do not close the family acceptance gate on this audit alone.
+
+## Verification at the current pins
+
+On 8 December 2026, against the `v0.31.8` / `v0.1.22` pair above, on an
+aarch64 Linux shared host with the checked-in Rust `1.99.0` toolchain:
+
+- `scripts/check-neat-core-version.sh`: passed; core `0.31.8` matches the
+  handled `0.31.1` baseline (patch-level drift).
+- `scripts/hold-core-pin.sh`: passed without changes; one core (`0.31.8`) is
+  locked.
+- `scripts/test-check-neat-core-version.sh`: 20 passed, 0 failed.
+- `scripts/test-hold-core-pin.sh`: 21 passed, 0 failed.
+- `cargo test --locked --all-features -p neat_ai_forests --test real_scorer`
+  with `NEAT_SCORER_BIN` set: all seven real-scorer tests passed with no
+  skips. The scorer was a debug build of NEAT-AI-scorer commit
+  `00734b0403a1104efbd5225bd0e1c11e3e6b96d1` (`rust_scorer` `1.1.116`,
+  released core `v0.31.8`), binary SHA-256
+  `0a376f5651a16d59677239a96080743443bc6773965bc64139e2c766c622034d`. It
+  scored the creatures Forests produced (baseline, stump, deep, refined,
+  refitted, hidden-split and linear-leaf grafts), covering graft parity and
+  full-corpus promotion acceptance across separately built producer and scorer
+  binaries. Both sides use the same core release here; the mixed core-version
+  case is the earlier evidence above and in the release-build comparison.
+- `cargo test --locked --all-features -p neat_ai_forests --test ts_parity`
+  with `NEAT_AI_TS_ROOT` set to NEAT-AI commit
+  `44dae0ee9fef2c493ccbe1fed6521a81a779753a`, Deno `2.9.8` and the same
+  scorer: both TypeScript parity tests ran and passed without skips.
+
+These are correctness and score-acceptance checks; the debug scorer gives no
+timing evidence. No new timings were taken at this pair. The
+[release-build comparison](compaction-release-performance.md) measured the
+`v0.30.2` / `v0.1.18` pair, and Forests source differs from that measured
+revision only by the two `graft.rs` comments above. Performance acceptance
+still needs the controlled-hardware before/after protocol that document
+describes, run against the pinned pair current at that time.
