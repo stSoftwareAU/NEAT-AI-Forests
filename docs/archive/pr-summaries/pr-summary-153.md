@@ -90,14 +90,20 @@ Checks run on this branch (aarch64 Linux shared host, Rust 1.99.0):
 
 ## Acceptance Criteria
 
-- **missing** — "Verify ... performance" — reason: the controlled-hardware
-  release before/after comparison that `docs/compaction-release-performance.md`
-  requires was not run. Container timings are indicative only, and the
-  7 December measurements cover the `v0.30.2` / `v0.1.18` pair. This is an
-  owner step.
+<!-- vibe-spec-review inputs="diff+issue-body" -->
+
+- **partial** — "Verify ... performance" — evidence:
+  `docs/compaction-release-performance.md`,
+  `docs/compaction-release-benchmark-2026-12-07.json` — reviewer: partial —
+  reason: release-build before/after timings are recorded, but only on a shared
+  VM, three repeats per arm, for the older `v0.30.2` / `v0.1.18` pair; the
+  pinned `v0.31.8` / `v0.1.22` pair has no timings and the controlled-hardware
+  comparison is still an owner step.
 - **missing** — "Follow the parent release contract" (family performance
-  acceptance: "No regression; demonstrate speedup") — reason: it depends on the
-  same controlled measurement. No regression is established yet.
+  acceptance: "No regression; demonstrate speedup") — reviewer: missing —
+  reason: all four current cohort medians are slower (+1.0% to +5.6%) with
+  overlapping ranges, so no regression is not established and no speedup is
+  shown; this needs the same controlled-hardware measurement.
 
 ## Test Plan
 
