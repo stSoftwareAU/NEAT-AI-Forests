@@ -7,6 +7,17 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **Compatibility change: `neat-core v0.31.2` no longer accepts `HYPOT` or
+  `HYPOTv2` squash names.** Upstream core removed both match arms, so
+  `parse_squash_name` returns `UnknownSquash`. Forests' `load_incumbent` runs
+  `validate_creature`, which compiles the creature, so a stored creature that
+  contains either name is now rejected at load with a compile error instead of
+  being accepted. Forests does not migrate such creatures: run them through the
+  NEAT-AI `upgradeTwo` migration (upstream core #830 places migration there, not
+  in core) before supplying them. `neat-ai-rebase` moves to `v0.1.20`, and
+  `serde_json` to `1.0.157`, the first release that clears RUSTSEC-2026-0649 and
+  RUSTSEC-2026-0650 under `cargo deny`.
+
 - Reclaim owned Rust build output after install, quality and scripted build runs,
   while retaining shared targets and installed executables.
 
