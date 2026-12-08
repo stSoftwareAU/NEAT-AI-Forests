@@ -83,7 +83,7 @@ parallel median difference is not evidence of a migration optimisation.
 
 ## Acceptance still outstanding
 
-The current pinned Forests revision also passed
+The measured current revision (`ea21d31`) also passed
 `cargo test --workspace --all-features --locked`: 271 unit tests, 27 other
 integration tests, seven real-scorer tests and two doctests. The two TypeScript
 parity tests initially skipped without `NEAT_AI_TS_ROOT`; an explicit rerun
@@ -109,3 +109,10 @@ and investigate any persistent slowdown. Preserve all results rather than
 selecting favourable repeats. This synthetic producer check also does not
 replace the canonical core native/WASM compaction benchmark, large-graph,
 allocation or deadline requirements. Private deployment checks stay private.
+
+Since these measurements,
+[PR #171](https://github.com/stSoftwareAU/NEAT-AI-Forests/pull/171) moved the
+pins to core `v0.31.8` and Rebase `v0.1.22`; the
+[migration audit](compaction-migration.md#verification-at-the-current-pins)
+records the correctness checks at that pair. These timings remain evidence for
+the `v0.30.2` / `v0.1.18` pair only.
