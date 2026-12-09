@@ -147,9 +147,11 @@ aarch64 Linux shared host with the checked-in Rust `1.99.0` toolchain:
   scorer: both TypeScript parity tests ran and passed without skips.
 
 These are correctness and score-acceptance checks; the debug scorer gives no
-timing evidence. No new timings were taken at this pair. The
-[release-build comparison](compaction-release-performance.md) measured the
-`v0.30.2` / `v0.1.18` pair, and Forests source differs from that measured
-revision only by the two `graft.rs` comments above. Performance acceptance
-still needs the controlled-hardware before/after protocol that document
-describes, run against the pinned pair current at that time.
+timing evidence. On 9 December 2026 a
+[release-build recheck](compaction-release-performance.md#recheck-at-the-current-pins-9-december-2026)
+measured this pair (Forests `94f49eb`) against the pre-migration baseline in
+ten alternating pairs, scored by a release scorer on core `v0.31.10`. It found
+identical scores in both arms and no consistent slowdown on that shared host.
+Performance acceptance still needs the controlled-hardware before/after
+protocol that document describes, run against the pinned pair current at that
+time.

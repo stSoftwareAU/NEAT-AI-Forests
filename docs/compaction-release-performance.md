@@ -115,4 +115,76 @@ Since these measurements,
 pins to core `v0.31.8` and Rebase `v0.1.22`; the
 [migration audit](compaction-migration.md#verification-at-the-current-pins)
 records the correctness checks at that pair. These timings remain evidence for
-the `v0.30.2` / `v0.1.18` pair only.
+the `v0.30.2` / `v0.1.18` pair only; the recheck below measures the current
+pair.
+
+## Recheck at the current pins (9 December 2026)
+
+Measured on 9 December 2026, 00:05–00:09 UTC, on an aarch64 Linux virtual
+machine with seven vCPUs (vendor reported as Apple), 15 GiB RAM and
+`rustc 1.99.1`. The release profile is the same as above
+(`cargo build --locked --release --examples`; optimisation level 3, fat LTO,
+one codegen unit, native CPU flags). Other work was not paused; the load
+average rose from 1.4 to 2.0 during the measurement. It is a shared host, so
+these timings are indicative only.
+
+| Arm      | Forests commit                             | Core                   | Rebase                 |
+| -------- | ------------------------------------------ | ---------------------- | ---------------------- |
+| Baseline | `1f521eee0b1ba918a1eb2a2afac4b0950113cb61` | `v0.27.4` (`7210715…`) | `v0.1.16` (`c6ccd74…`) |
+| Current  | `94f49eb71a81d72bd86e0557cecb33847a955f46` | `v0.31.8` (`bc52aca…`) | `v0.1.22` (`1659f5b…`) |
+
+`git diff` between these Forests commits over `forests/src forests/examples`
+changes only two comments in `forests/src/graft.rs`.
+
+The scorer was built from NEAT-AI-scorer commit
+`c6af5d9037cdc423bace4a3471f75c7e5a8f0290` (manifest version `1.1.117`),
+which uses released core `v0.31.10` at
+`44970d3673bef046fe1cb04cc3b0e3b972031472`, with `cargo build --locked
+--release`. The binary SHA-256 is
+`40f36632e293b123cd7f006082c035de1b02c69df849b8b10ddae0dec4b74120`. One binary
+scored both arms, so both producer core versions (`v0.27.4` and `v0.31.8`)
+were scored by a newer scorer core (`v0.31.10`): a mixed-artifact case. It is a
+source build, not an installed production binary.
+
+The protocol used the reproduction commands above, run as ten pairs instead of
+three. Odd-numbered pairs ran baseline first and even-numbered pairs ran
+current first; within each arm the cohort example ran before the histogram
+example. The [raw results](compaction-release-benchmark-2026-12-09.json) keep
+all 40 example runs (four cohort profiles each) in execution order.
+
+End-to-end cohort wall time in milliseconds, ten runs per arm:
+
+| Profile   | Baseline median (range) | Current median (range) | Median change | Paired median difference | Current slower |
+| --------- | ----------------------- | ---------------------- | ------------- | ------------------------ | -------------- |
+| legacy-64 | 541 (454–659)           | 557 (463–695)          | +3.0%         | +1.5 ms                  | 5 of 10        |
+| exact-64  | 588 (468–672)           | 593 (496–692)          | +0.9%         | +23 ms                   | 6 of 10        |
+| exact-128 | 926 (734–1028)          | 940.5 (771–1037)       | +1.6%         | +15 ms                   | 7 of 10        |
+| exact-256 | 1617.5 (1294–1856)      | 1636 (1322–1771)       | +1.1%         | +9.5 ms                  | 5 of 10        |
+
+The paired difference is current minus baseline within the same pair.
+
+All 80 profile runs accepted one winner with zero scorer failures, baseline
+vetoes or cohort fallbacks. Every run in both arms had opening score
+`0.9992173690514689` and final score `0.9999692954343206`. These differ from
+the 7 December x86_64 values from the twelfth decimal place onwards; that run
+used a different host architecture and scorer core. Within this recheck both
+arms agree exactly.
+
+For the histogram example, single-thread accumulation medians were 5,115 ms
+(4,204–6,842) baseline and 5,212 ms (4,217–6,455) current; four-thread medians
+were 765 ms (410–968) and 708 ms (477–924). Every run selected feature 7,
+threshold bin 200, gain `391.5118383204506`, and every parallel result agreed
+with the single-thread top 16.
+
+Current was slower in 23 of the 40 paired cohort runs (two-sided sign test
+p ≈ 0.43), median changes are +0.9% to +3.0%, and the ranges overlap almost
+entirely. The Forests search phase, whose source is identical in both arms,
+shows the same scatter (current slower in 3, 6, 7 and 5 of 10 pairs by
+profile). So the +1.0% to +5.6% medians of 7 December do not appear here as a
+consistent effect, and this host resolves no regression at ten pairs. That is
+still not controlled-hardware no-regression evidence. No speedup is shown, and
+none is expected from this benchmark: Forests performs no compaction (see the
+[migration audit](compaction-migration.md)), so it does not run the migrated
+compaction code. The parent's speedup criterion belongs to the canonical core
+benchmark. The controlled-hardware repeat described under "Acceptance still
+outstanding" is still required.

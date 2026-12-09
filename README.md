@@ -884,7 +884,8 @@ NEAT-AI-Forests/
 - [docs/architecture.md](docs/architecture.md) — module map and data flow.
 - [docs/compaction-migration.md](docs/compaction-migration.md) — shared-core ownership audit and migration verification status.
 - [docs/compaction-release-performance.md](docs/compaction-release-performance.md) — synthetic release comparison and remaining performance acceptance.
-- [docs/compaction-release-benchmark-2026-12-07.json](docs/compaction-release-benchmark-2026-12-07.json) — all raw before/after benchmark results.
+- [docs/compaction-release-benchmark-2026-12-07.json](docs/compaction-release-benchmark-2026-12-07.json) — raw 7 December before/after benchmark results.
+- [docs/compaction-release-benchmark-2026-12-09.json](docs/compaction-release-benchmark-2026-12-09.json) — raw results of the 9 December recheck at the current pins.
 - [docs/caches.md](docs/caches.md) — bin-cache and residual-sidecar binary formats and invalidation rules.
 - [docs/patch-format.md](docs/patch-format.md) — patch JSON, `IF` graft layout, exact routing semantics.
 - [docs/learnings.md](docs/learnings.md) — the shared cache of what worked and what failed, and how a fleet uses it.
