@@ -122,7 +122,10 @@ pair.
 
 Measured on 9 December 2026, 00:05–00:09 UTC, on an aarch64 Linux virtual
 machine with seven vCPUs (vendor reported as Apple), 15 GiB RAM and
-`rustc 1.99.1`. The release profile is the same as above
+`rustc 1.99.1`. This host has no `rustup`, so the `1.99.0` pin in
+`rust-toolchain.toml` was not applied: both arms and the scorer were built with
+the host's only compiler, 1.99.1. The 7 December run used 1.99.0. The release
+profile settings are the same as above
 (`cargo build --locked --release --examples`; optimisation level 3, fat LTO,
 one codegen unit, native CPU flags). Other work was not paused; the load
 average rose from 1.4 to 2.0 during the measurement. It is a shared host, so

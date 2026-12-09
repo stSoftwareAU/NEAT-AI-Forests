@@ -13,7 +13,8 @@ that no timings had been taken at this pair is replaced, and the README links
 the new file. No runtime code, test, default or dependency pin changes.
 
 Both arms give identical scores and no consistent slowdown shows on this shared
-host. Controlled-hardware performance acceptance is still outstanding.
+host. Controlled-hardware performance acceptance is still outstanding, so the
+performance and parent-contract criteria are partial.
 
 Part of #153.
 
@@ -91,15 +92,59 @@ work in parallel.
 
 ## Acceptance Criteria
 
-- **missing** — "Verify ... performance" — reason: the current pins now have
-  ten-pair release timings that show no consistent slowdown, but only on a
-  shared VM; the controlled-hardware before/after comparison is still an owner
-  step.
-- **missing** — "Follow the parent release contract" (family acceptance: score
-  non-regression and benchmark speedup) — reason: no-regression needs the same
-  controlled-hardware measurement. This producer benchmark does not exercise
-  the compaction code, so the speedup has to come from the canonical core
-  benchmark under NEAT-AI-core#780.
+<!-- vibe-spec-review inputs="diff+issue-body" -->
+
+- **met** — Audit graft, enhancement and promotion paths; use the shared
+  compact API wherever compaction already happens; no semantic changes and no
+  new calls — evidence: `docs/compaction-migration.md` (ownership table) —
+  reviewer: met
+- **met** — "Verify native version/pins" — evidence: `forests/Cargo.toml`
+  (core `v0.31.8`, Rebase `v0.1.22`), `docs/compaction-migration.md`
+  (verification at the current pins) — reviewer: met
+- **met** — "Verify ... existing parity and graft tests" — evidence:
+  `forests/tests/real_scorer.rs`, `forests/tests/ts_parity.rs` (8 December
+  skip-free run in `docs/compaction-migration.md`) — reviewer: met
+- **partial** — "Verify ... performance" — evidence:
+  `docs/compaction-release-performance.md` (recheck at the current pins),
+  `docs/compaction-release-benchmark-2026-12-09.json` — reviewer: partial —
+  reason: ten-pair release timings at the current pins show no consistent
+  slowdown, but they come from a shared VM; the controlled-hardware
+  before/after run is still an owner step.
+- **met** — "Verify ... mixed producer artifacts" — evidence:
+  `docs/compaction-release-performance.md` (one core `v0.31.10` scorer scored
+  `v0.27.4` and `v0.31.8` producers identically), `forests/tests/real_scorer.rs`
+  — reviewer: met
+- **met** — "All existing tests must pass" — evidence: `./quality.sh` run in
+  the Test Plan below; no test changed — reviewer: met
+- **partial** — "Follow the parent release contract" (family acceptance:
+  score non-regression and benchmark speedup) — evidence:
+  `docs/compaction-release-performance.md`, `docs/compaction-migration.md` —
+  reviewer: partial — reason: scores match exactly and the pins are released,
+  but no-regression on controlled hardware is not proven. Forests runs no
+  compaction, and NEAT-AI-core#775 limits non-compacting repos to verifying
+  compatibility, so the speedup has to come from the core benchmark under
+  NEAT-AI-core#780.
+- **met** — "independently mergeable, no shared milestone, no new compaction
+  rules" — evidence: no milestone on the issue; docs-only diff — reviewer: met
+
+## Standards Review
+
+<!-- vibe-standards-review inputs="diff+CODING-STANDARDS.md" -->
+
+The repository has no `CODING-STANDARDS.md`; the reviewer checked against
+`CONTRIBUTING.md` and the README and docs contract tests.
+
+- **violation** — Rust toolchain pinned by `rust-toolchain.toml` (`1.99.0`)
+  — evidence: `docs/compaction-release-performance.md` (recheck environment)
+  — reason: fixed in this diff. The recheck was built with the host's
+  `rustc 1.99.1` because the host has no `rustup`. The doc now says this
+  rather than implying the toolchain matched the 7 December run.
+- **clean** — every doc linked from the README (`readme_contract` 9 passed,
+  `docs_contract` 4 passed), markdownlint and codespell clean, and the JSON
+  parses. The doc's medians, ranges, paired differences and the 23-of-40
+  count were recomputed from the raw data and match. Timings are labelled
+  indicative, and no version bump or CHANGELOG entry is needed for a docs-only
+  change.
 
 ## Test Plan
 
