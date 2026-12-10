@@ -10,8 +10,10 @@ branch. The candidate is gated, then offered only when the flattened
 creature's outputs are bit-identical to the original's on every record, and the
 existing full-corpus scorer gate accepts it only on a strictly higher score.
 
-The branch merges `Develop`, whose pins (neat-core v0.31.8, NEAT-AI-Rebase
-v0.1.22) already carry the sweep, so this PR moves no dependency pin.
+The branch merges `Develop`, whose pins already carry the sweep. CI's
+family-pins step has since moved the branch's pins to neat-core v0.31.11 and
+NEAT-AI-Rebase v0.1.23 (adding `neat-compact-f32` to the lockfile), and the
+branch builds and passes CI on those pins.
 Closes #164.
 
 ## Spec
@@ -62,6 +64,7 @@ flowchart LR
 - **met** — This pass may change neuron and synapse counts. It must not change the error — evidence: `forests/src/readout/dead.rs` bit-for-bit output comparison on every record; the two flatten tests compare every output bit — reviewer: met
 - **unrequested** — the inline sign loop in `forests/src/readout/live.rs` moved into a shared `SignTally` with three unit tests — reviewer: unrequested — reason: one owner for the sign rule, shared by the live-branch and dead-branch steps
 - **unrequested** — detail log lines for the dead-branch step in `forests/src/run.rs`, and `skipped()` in `forests/src/readout.rs` now carries candidates found before the chain check — reviewer: unrequested — reason: plumbing so the new step's candidate and refusals survive when no chain exists and are visible in the run log
+- **unrequested** — `scripts/hold-core-pin.sh` scopes `IFS` to the two `read` calls that need it (commit `13cafa6`) — reviewer: unrequested — reason: behaviour-preserving, satisfies Semgrep
 
 ## Standards Review
 
