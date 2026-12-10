@@ -2,9 +2,16 @@
 # Local gate — mirrors `.github/workflows/ci.yml` quality checks.
 set -euo pipefail
 
+
 if [ -f "$HOME/.cargo/env" ]; then
   # shellcheck disable=SC1091
   source "$HOME/.cargo/env"
+fi
+
+# The canonical helper owns build output for this complete gate, including failures.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ "${NEAT_CARGO_CLEANUP_ROOT:-}" != "$REPO_ROOT" ]]; then
+  exec bash "$REPO_ROOT/scripts/cargo-build-cleanup.sh" "$REPO_ROOT" -- bash "$REPO_ROOT/quality.sh" "$@"
 fi
 
 export RUSTFLAGS="-D warnings"
@@ -71,6 +78,9 @@ if command -v actionlint &>/dev/null; then
 else
   echo "actionlint not installed — skipping (CI runs it for real)"
 fi
+
+echo "Checking owned build cleanup..."
+./scripts/test-build-cleanup.sh
 
 echo "Running licence and dependency audit (cargo-deny)..."
 if ! command -v cargo-deny &>/dev/null; then

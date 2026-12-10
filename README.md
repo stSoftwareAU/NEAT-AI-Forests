@@ -899,6 +899,10 @@ NEAT-AI-Forests/
 ## Documentation
 
 - [docs/architecture.md](docs/architecture.md) — module map and data flow.
+- [docs/compaction-migration.md](docs/compaction-migration.md) — shared-core ownership audit and migration verification status.
+- [docs/compaction-release-performance.md](docs/compaction-release-performance.md) — synthetic release comparison and remaining performance acceptance.
+- [docs/compaction-release-benchmark-2026-12-07.json](docs/compaction-release-benchmark-2026-12-07.json) — raw 7 December before/after benchmark results.
+- [docs/compaction-release-benchmark-2026-12-09.json](docs/compaction-release-benchmark-2026-12-09.json) — raw results of the 9 December recheck at the current pins.
 - [docs/caches.md](docs/caches.md) — bin-cache and residual-sidecar binary formats and invalidation rules.
 - [docs/patch-format.md](docs/patch-format.md) — patch JSON, `IF` graft layout, exact routing semantics.
 - [docs/learnings.md](docs/learnings.md) — the shared cache of what worked and what failed, and how a fleet uses it.
@@ -997,3 +1001,17 @@ normal NEAT evolution
                        NEAT-AI-scorer
                        decides what survives
 ```
+
+### Automatic Rust build cleanup
+
+`scripts/runlib.sh` and `scripts/cargo-build-cleanup.sh` are canonical
+[NEAT-AI-core helpers](https://github.com/stSoftwareAU/NEAT-AI-core/tree/Develop/scripts),
+refreshed together without downstream edits. Target resolution requires `jq`;
+active builds are protected with `flock` or Perl. Install and local quality runs
+use private, locked build output and reclaim it after success, failure or a
+handled interruption. A later run reclaims up to 32 abandoned owned runs;
+active descendants retain their lock. Installed binaries, explicit Cargo targets,
+configured shared targets, unmarked existing targets, training data and checkpoints
+are preserved. Cleanup reports reclaimed bytes or why output was retained.
+Direct manual `cargo` commands remain caller-owned; use the helper wrapper for
+the same lifecycle: `bash scripts/cargo-build-cleanup.sh "$PWD" -- cargo test`.
