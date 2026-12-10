@@ -130,8 +130,10 @@ pub struct ReadoutSummary {
     /// `IF`s flattened to their live branch because their condition keeps one
     /// sign on every record (Issue #164).
     pub dead_ifs: usize,
-    /// One reason per `IF` the dead-branch step refused, or why it could not
-    /// run at all (for example a sampled corpus).
+    /// Why the dead-branch step refused. Every `IF` whose condition changes
+    /// sign shares one entry ("N IF(s) change sign ..."); each other refusal
+    /// gets one entry per `IF`. A step that could not run at all (for example
+    /// on a sampled corpus) records a single reason.
     pub dead_skipped: Vec<String>,
     /// Neurons the dead-branch candidate removes.
     pub dead_neurons_removed: usize,

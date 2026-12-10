@@ -21,10 +21,12 @@ use neat_core::{
     CreatureExport, SquashType, StaticIfRewrite, SynapseType, flatten_corpus_decided_ifs,
 };
 
-use super::live::{Branch, SignTally};
-use super::{Corpus, ReadoutSummary, column_of, placeholder, scan, short_id, squash_of};
-use crate::candidates::Candidate;
-use crate::graft::gate_candidate;
+use super::{
+    Corpus, ReadoutSummary, column_of,
+    live::{Branch, SignTally},
+    placeholder, scan, short_id, squash_of,
+};
+use crate::{candidates::Candidate, graft::gate_candidate};
 
 /// One `IF` whose condition the scan will tally.
 struct Watched {
@@ -35,8 +37,9 @@ struct Watched {
 }
 
 /// Offer one candidate that flattens every `IF` whose condition keeps one sign
-/// on every record. The `Err` is a corpus or compile failure only; every
-/// refusal is recorded in `summary.dead_skipped`.
+/// on every record. The `Err` comes only from scanning the original creature
+/// or the corpus; every refusal is recorded in `summary.dead_skipped` or
+/// `discarded`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dead_branch_candidates(
     creature: &CreatureExport,
@@ -162,6 +165,11 @@ pub(super) fn dead_branch_candidates(
     }
     let flat = outcome.creature;
 
+    if let Err(e) = gate_candidate(&flat) {
+        discarded.push((label, e.to_string()));
+        return Ok(());
+    }
+
     // Core trusts the proof; check the error did not move, record by record.
     let before = output_bits(creature, corpus)?;
     let flat_corpus = Corpus {
@@ -172,7 +180,16 @@ pub(super) fn dead_branch_candidates(
         threads: corpus.threads,
         stride: 1,
     };
-    let after = output_bits(&flat, &flat_corpus)?;
+    let after = match output_bits(&flat, &flat_corpus) {
+        Ok(a) => a,
+        Err(e) => {
+            discarded.push((
+                label,
+                format!("the flattened creature could not be scanned: {e}"),
+            ));
+            return Ok(());
+        }
+    };
     if before.len() != after.len() {
         discarded.push((
             label,
@@ -210,30 +227,25 @@ pub(super) fn dead_branch_candidates(
     let rows = before.len() / width;
     let removed_neurons = creature.neurons.len().saturating_sub(flat.neurons.len());
     let removed_synapses = creature.synapses.len().saturating_sub(flat.synapses.len());
-    match gate_candidate(&flat) {
-        Ok(()) => {
-            summary.dead_ifs = decided.len();
-            summary.dead_neurons_removed = removed_neurons;
-            summary.dead_synapses_removed = removed_synapses;
-            candidates.push(placeholder(
-                flat,
-                id,
-                output,
-                checksum,
-                0.0,
-                rows,
-                vec![
-                    "step=dead-branch".into(),
-                    format!("ifs={}", decided.len()),
-                    format!("removed_neurons={removed_neurons}"),
-                    format!("removed_synapses={removed_synapses}"),
-                    format!("rows={rows}"),
-                    format!("corpus={corpus_identity}"),
-                ],
-            ));
-        }
-        Err(e) => discarded.push((label, e.to_string())),
-    }
+    summary.dead_ifs = decided.len();
+    summary.dead_neurons_removed = removed_neurons;
+    summary.dead_synapses_removed = removed_synapses;
+    candidates.push(placeholder(
+        flat,
+        id,
+        output,
+        checksum,
+        0.0,
+        rows,
+        vec![
+            "step=dead-branch".into(),
+            format!("ifs={}", decided.len()),
+            format!("removed_neurons={removed_neurons}"),
+            format!("removed_synapses={removed_synapses}"),
+            format!("rows={rows}"),
+            format!("corpus={corpus_identity}"),
+        ],
+    ));
     Ok(())
 }
 
