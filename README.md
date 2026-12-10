@@ -296,7 +296,7 @@ for backend and cost settings such as `--gpu=off` or `--cost=MSE`.
 
 ---
 
-### Readout refit (Issues #158, #161, #163)
+### Readout refit (Issues #158, #161, #163, #164)
 
 Each iteration whose incumbent (on that output) has not yet been through it
 runs the readout pass; its candidates enter the same cohort as that iteration's
@@ -339,8 +339,24 @@ is not stepped, the step is never copied onto the untaken branch, and the
 `IF`'s outgoing synapses, the condition weights and the `IF` bias are unchanged. Each
 weight stays finite, within ±1e6 and off zero, and the chain is then refitted.
 There is at most one `taken` candidate. The candidates
-are `chain`, `pairs`, `one-sided`, one `clamp` per qualifying clamp and `taken`. All use
-strategy `readout` and change only existing weights and biases; a losing candidate is never written. The
+are `chain`, `pairs`, `one-sided`, one `clamp` per qualifying clamp, `taken` and `dead-branch`. All use
+strategy `readout`; every one but `dead-branch` changes only existing weights and biases, and a losing candidate is never written.
+
+Issue #164 adds `dead-branch`, which runs whether or not a `MINIMUM` chain
+exists, on any `IF` on the creature. It needs the whole corpus (a stride above
+one, from `--readout-records`, cannot prove a sign on every record, so it is
+skipped and the reason logged). One scan tallies each `IF`'s condition sum by the
+same sign rule the live-branch step uses; an `IF` whose condition is above zero
+on every record, or below it on every record, is handed to neat-core's
+`flatten_corpus_decided_ifs` (NEAT-AI-core#898), which leaves the `IF` as the
+identity sum of the branch that fires, drops its condition edges and the dead
+branch, and lets the core cleanup remove neurons that only fed the dead branch.
+A condition that reads a back edge, has no activation column, is not finite or
+changes sign is refused with the reason logged. Core cannot check the corpus, so
+Forests scans the original and the flattened creature over every record and
+offers the candidate only when every output activation is bit-identical. It is a
+single candidate covering every decided `IF`, and the full-corpus scorer gate
+still accepts it only on a strictly higher score. The
 pass is skipped once the full-corpus scorer has judged every one of its
 candidates on that incumbent, and reruns after the incumbent changes; while the
 legacy sample screen drops any of them, it runs again next iteration. `--no-readout-refit` turns
@@ -857,6 +873,7 @@ NEAT-AI-Forests/
 │   │   ├── promote.rs         # legacy screen / exact rank + authoritative verification
 │   │   ├── refine.rs          # read trees back + refine their leaves (#140)
 │   │   ├── readout.rs         # MINIMUM readout chain + equal IF pair refit (#158)
+│   │   ├── readout/dead.rs    # dead-branch flatten of IFs whose condition never changes sign (#164)
 │   │   ├── readout/live.rs    # IF live-branch one-sided step + clamp refit (#161)
 │   │   ├── readout/taken.rs   # taken-branch step on readout-only constant IFs (#163)
 │   │   ├── refit.rs           # joint ridge refit of every leaf (#137)

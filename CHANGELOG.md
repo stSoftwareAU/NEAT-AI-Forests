@@ -28,6 +28,17 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
+- **Readout dead-branch flatten (Issue #164).** The readout pass adds one
+  `dead-branch` candidate, strategy `readout`, that flattens every `IF` whose
+  condition sum keeps one sign on every record of the full corpus (it is skipped
+  under a sampled corpus). It calls neat-core's `flatten_corpus_decided_ifs`
+  (NEAT-AI-core#898, first released in neat-core v0.30.1): the `IF` becomes
+  the identity sum of the branch that fires and the neurons that only fed the
+  dead branch are removed. It runs with or without a `MINIMUM` chain, is
+  offered only when the flattened creature's outputs are bit-identical on every
+  record, and is accepted only by the full-corpus scorer gate on a strictly
+  higher score. The sign rule is now one shared `SignTally`, used by the
+  live-branch step too.
 - **Readout taken-branch refit (Issue #163).** The readout pass adds one `taken`
   candidate, still strategy `readout`, still only overwriting existing weights
   and biases (no neuron or synapse is added, removed or reordered) and still

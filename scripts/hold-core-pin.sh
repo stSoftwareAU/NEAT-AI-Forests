@@ -118,9 +118,8 @@ core_versions() {
 version_older() {
   local i x y
   local -a a b
-  local IFS='.'
-  read -r -a a <<<"$1"
-  read -r -a b <<<"$2"
+  IFS='.' read -r -a a <<<"$1"
+  IFS='.' read -r -a b <<<"$2"
   for ((i = 0; i < 3; i++)); do
     x="${a[i]:-0}"
     y="${b[i]:-0}"

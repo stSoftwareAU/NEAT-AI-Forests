@@ -25,10 +25,18 @@
 //! readout `IF`) has the two branch weights its rows actually take refitted,
 //! scaled by the outward weights the live branch owns.
 //!
-//! The pass only overwrites existing weights and biases: no neuron or synapse
-//! is added, removed or reordered. Every candidate is judged by the run's
-//! ordinary full-corpus scorer gate, like a refit; the least-squares work here
-//! only proposes.
+//! Issue #164 adds a dead-branch step (see the `dead` child module) that runs
+//! whether or not a chain exists: an `IF` whose condition keeps one sign on
+//! every record of a full (unsampled) corpus is flattened through neat-core's
+//! `flatten_corpus_decided_ifs` to the identity sum of the branch that fires,
+//! and the neurons that only fed the dead branch go with it. That step removes
+//! neurons and synapses, and is offered only when the flattened creature's
+//! outputs match the original's bit for bit on every record.
+//!
+//! Every other step only overwrites existing weights and biases: no neuron or
+//! synapse is added, removed or reordered. Every candidate is judged by the
+//! run's ordinary full-corpus scorer gate, like a refit; the least-squares
+//! work here only proposes.
 //!
 //! The chain is fitted against a cached `(x, z, y)` triple per row (the
 //! clamped input, the `IF` activation and the target) with a nested-min
@@ -48,6 +56,7 @@ use crate::corpus::for_each_chunk;
 use crate::graft::{gate_candidate, output_uuid, resolve_anchor};
 use crate::patch::{Node, Patch, Provenance};
 
+mod dead;
 mod live;
 mod taken;
 
@@ -118,6 +127,18 @@ pub struct ReadoutSummary {
     /// Sum of squared errors after the taken-branch step and a second chain
     /// refit.
     pub sse_taken: Option<f64>,
+    /// `IF`s flattened to their live branch because their condition keeps one
+    /// sign on every record (Issue #164).
+    pub dead_ifs: usize,
+    /// Why the dead-branch step refused. Every `IF` whose condition changes
+    /// sign shares one entry ("N IF(s) change sign ..."); each other refusal
+    /// gets one entry per `IF`. A step that could not run at all (for example
+    /// on a sampled corpus) records a single reason.
+    pub dead_skipped: Vec<String>,
+    /// Neurons the dead-branch candidate removes.
+    pub dead_neurons_removed: usize,
+    /// Synapses the dead-branch candidate removes.
+    pub dead_synapses_removed: usize,
 }
 
 /// What [`readout_candidates`] returns.
@@ -666,11 +687,16 @@ fn short_id(text: String) -> String {
     crate::incumbent::sha256_hex(text.as_bytes())[..16].to_string()
 }
 
-fn skipped(mut summary: ReadoutSummary, why: String) -> ReadoutBatch {
+fn skipped(
+    mut summary: ReadoutSummary,
+    why: String,
+    candidates: Vec<Candidate>,
+    discarded: Vec<(String, String)>,
+) -> ReadoutBatch {
     summary.skipped = Some(why);
     ReadoutBatch {
-        candidates: Vec::new(),
-        discarded: Vec::new(),
+        candidates,
+        discarded,
         summary,
     }
 }
@@ -681,7 +707,10 @@ fn skipped(mut summary: ReadoutSummary, why: String) -> ReadoutBatch {
 /// the live branch's other synapses, a refit of each live `MINIMUM` or
 /// `MAXIMUM` clamp feeding it (Issue #161) and a step on the taken-branch
 /// weights of each readout-only constant `IF` (Issue #163). Each is followed by
-/// a second chain refit.
+/// a second chain refit. Ahead of all of them, and with or without a chain, a
+/// dead-branch candidate flattens every `IF` whose condition keeps one sign on
+/// every record of an unsampled corpus (Issue #164); it removes structure, so
+/// it is offered only when its outputs match the original's exactly.
 ///
 /// Like a refit, a candidate carries a placeholder patch (a bare leaf whose
 /// provenance says `readout`); it is journalled and judged like any other
@@ -703,21 +732,46 @@ pub fn readout_candidates(
     corpus_identity: &str,
 ) -> Result<ReadoutBatch, String> {
     let mut summary = ReadoutSummary::default();
+    let stride = if controls.records == 0 || controls.records >= record_count {
+        1
+    } else {
+        record_count.div_ceil(controls.records) as usize
+    };
+    let corpus = Corpus {
+        creature,
+        output,
+        training_dir,
+        chunk_records,
+        threads: controls.threads,
+        stride,
+    };
+    let mut candidates = Vec::new();
+    let mut discarded = Vec::new();
+
+    // Dead branches: any IF on the creature qualifies, chain or no chain.
+    dead::dead_branch_candidates(
+        creature,
+        checksum,
+        output,
+        &corpus,
+        corpus_identity,
+        &mut summary,
+        &mut candidates,
+        &mut discarded,
+    )?;
+
     let Some(chain) = find_chain(creature, output) else {
         return Ok(skipped(
             summary,
             format!("no MINIMUM readout chain on output {output}"),
+            candidates,
+            discarded,
         ));
     };
     let k = chain.links.len();
     summary.links = k;
     let pairs = equal_pairs(creature, chain.if_neuron);
     summary.pairs = pairs.len();
-    let stride = if controls.records == 0 || controls.records >= record_count {
-        1
-    } else {
-        record_count.div_ceil(controls.records) as usize
-    };
     let n_neurons = creature.neurons.len();
     let out_column = creature.input + n_neurons - creature.output + output;
     let theta0 = read_theta(creature, &chain);
@@ -755,7 +809,12 @@ pub fn readout_candidates(
     )?;
     summary.rows = rows;
     if rows == 0 {
-        return Ok(skipped(summary, "the corpus has no rows".into()));
+        return Ok(skipped(
+            summary,
+            "the corpus has no rows".into(),
+            candidates,
+            discarded,
+        ));
     }
     if mismatch {
         return Ok(skipped(
@@ -763,6 +822,8 @@ pub fn readout_candidates(
             format!(
                 "the nested-min formula does not match the compiled network (max abs error {max_error}); pass skipped"
             ),
+            candidates,
+            discarded,
         ));
     }
     let sse0 = sse(&theta0, &xs, &zs, &ys);
@@ -771,11 +832,10 @@ pub fn readout_candidates(
         return Ok(skipped(
             summary,
             "the incumbent's error is not finite".into(),
+            candidates,
+            discarded,
         ));
     }
-
-    let mut candidates = Vec::new();
-    let mut discarded = Vec::new();
 
     // Chain refit.
     let theta1 = fit_chain(&theta0, &xs, &zs, &ys, controls.max_iterations);
@@ -810,14 +870,7 @@ pub fn readout_candidates(
         creature,
         checksum,
         output,
-        corpus: Corpus {
-            creature,
-            output,
-            training_dir,
-            chunk_records,
-            threads: controls.threads,
-            stride,
-        },
+        corpus,
         chain: &chain,
         pairs: &pairs,
         theta1: &theta1,
@@ -1956,6 +2009,153 @@ mod tests {
             batch.summary.branch_skipped.is_some(),
             "{:?}",
             batch.summary
+        );
+    }
+
+    /// No MINIMUM chain: `IF` condition `input-0 - 0.5·one`, positive branch
+    /// `h-a` (identity of `input-1`), negative branch `h-b` (logistic of
+    /// `input-1`), both also biased by the constant (so it survives), read straight by an identity output.
+    fn dead_fixture() -> CreatureExport {
+        let c = CreatureExport {
+            input: 2,
+            output: 1,
+            neurons: vec![
+                neuron_of("one", "constant", 1.0, None),
+                neuron_of("h-a", "hidden", 0.0, Some("IDENTITY")),
+                neuron_of("h-b", "hidden", 0.0, Some("LOGISTIC")),
+                neuron_of("dead-if", "hidden", 0.25, Some("IF")),
+                neuron_of("output-0", "output", 0.0, Some("IDENTITY")),
+            ],
+            synapses: vec![
+                synapse_of("input-0", "dead-if", 1.0, Some("condition")),
+                synapse_of("one", "dead-if", -0.5, Some("condition")),
+                synapse_of("input-1", "h-a", 1.0, None),
+                synapse_of("input-1", "h-b", 1.0, None),
+                synapse_of("one", "h-a", 0.25, None),
+                synapse_of("one", "h-b", 0.125, None),
+                synapse_of("h-a", "dead-if", 1.5, Some("positive")),
+                synapse_of("h-b", "dead-if", 0.75, Some("negative")),
+                synapse_of("dead-if", "output-0", 1.0, None),
+            ],
+            semantic_version: Some("4.0.0".into()),
+            forward_only: true,
+            memetic: None,
+        };
+        let c = sorted(c);
+        gate_candidate(&c).unwrap();
+        c
+    }
+
+    fn dead_inputs(n: usize, input0: impl Fn(usize) -> f32) -> Vec<Vec<f32>> {
+        (0..n)
+            .map(|i| vec![input0(i), (i as f32) * 0.05 - 1.0])
+            .collect()
+    }
+
+    fn dead_run(
+        c: &CreatureExport,
+        x: Vec<Vec<f32>>,
+        controls: &ReadoutControls,
+    ) -> (ReadoutBatch, Vec<Vec<f32>>) {
+        let n = x.len() as u64;
+        let (tmp, _) = corpus_for(c, x.clone());
+        let batch =
+            readout_candidates(c, "abc", 0, tmp.path(), 128, n, controls, "corpus").unwrap();
+        (batch, x)
+    }
+
+    fn dead_candidates(batch: &ReadoutBatch) -> Vec<&Candidate> {
+        batch
+            .candidates
+            .iter()
+            .filter(|c| note(c, "step=dead-branch"))
+            .collect()
+    }
+
+    #[test]
+    fn a_constant_positive_condition_drops_the_negative_branch() {
+        let original = dead_fixture();
+        let (batch, x) = dead_run(&original, dead_inputs(60, |_| 2.0), &controls());
+        let found = dead_candidates(&batch);
+        assert_eq!(found.len(), 1, "{:?}", batch.discarded);
+        assert_eq!(batch.candidates.len(), 1);
+        let c = &found[0].creature;
+        assert!(!uuids(c).contains(&"h-b".to_string()));
+        assert!(uuids(c).contains(&"h-a".to_string()));
+        assert!(c.synapses.iter().all(|s| s.to_uuid != "dead-if"
+            || !matches!(s.synapse_type.as_deref(), Some("negative" | "condition"))));
+        assert_eq!(weight_of(c, "h-a", "dead-if"), 1.5);
+        let (a, b) = (outputs_of(&original, &x), outputs_of(c, &x));
+        assert_eq!(a.len(), 60);
+        assert!(a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()));
+        assert_eq!(batch.summary.dead_ifs, 1);
+        assert_eq!(batch.summary.dead_neurons_removed, 1);
+        assert!(note(found[0], "ifs=1"));
+        assert!(note(found[0], "removed_neurons=1"));
+        assert!(note(found[0], "rows=60"));
+        assert!(
+            batch
+                .summary
+                .skipped
+                .as_deref()
+                .unwrap()
+                .contains("no MINIMUM readout chain")
+        );
+    }
+
+    #[test]
+    fn a_constant_negative_condition_drops_the_positive_branch() {
+        let original = dead_fixture();
+        // input-0 = 0 leaves -0.5 on every record.
+        let (batch, x) = dead_run(&original, dead_inputs(40, |_| 0.0), &controls());
+        let found = dead_candidates(&batch);
+        assert_eq!(found.len(), 1, "{:?}", batch.discarded);
+        let c = &found[0].creature;
+        assert!(!uuids(c).contains(&"h-a".to_string()));
+        assert!(uuids(c).contains(&"h-b".to_string()));
+        assert_eq!(weight_of(c, "h-b", "dead-if"), 0.75);
+        let (a, b) = (outputs_of(&original, &x), outputs_of(c, &x));
+        assert!(a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()));
+    }
+
+    #[test]
+    fn a_condition_that_changes_sign_keeps_both_branches() {
+        let original = dead_fixture();
+        let (batch, _) = dead_run(
+            &original,
+            dead_inputs(40, |i| if i % 2 == 0 { 0.2 } else { 0.9 }),
+            &controls(),
+        );
+        assert!(dead_candidates(&batch).is_empty());
+        assert_eq!(batch.summary.dead_ifs, 0);
+        assert!(
+            batch
+                .summary
+                .dead_skipped
+                .iter()
+                .any(|r| r.contains("change sign")),
+            "{:?}",
+            batch.summary.dead_skipped
+        );
+    }
+
+    #[test]
+    fn a_sampled_corpus_cannot_prove_a_dead_branch() {
+        let original = dead_fixture();
+        let sampled = ReadoutControls {
+            records: 10,
+            ..controls()
+        };
+        let (batch, _) = dead_run(&original, dead_inputs(60, |_| 2.0), &sampled);
+        assert!(dead_candidates(&batch).is_empty());
+        assert!(
+            batch
+                .summary
+                .dead_skipped
+                .iter()
+                .any(|r| r.contains("stride")),
+            "{:?}",
+            batch.summary.dead_skipped
         );
     }
 }
