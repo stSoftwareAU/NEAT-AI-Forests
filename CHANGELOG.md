@@ -23,6 +23,11 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   identical creature, and the authoritative scorer reports identical error
   with a leaner structure.
 
+- Synchronise the released family dependencies to `neat-core v0.31.12`
+  (the role-aware exact zero-weight pruning, NEAT-AI-core #893, which the
+  graft emission above consumes) and `neat-ai-rebase v0.1.24` (the pin moved
+  there first, so `Cargo.lock` keeps one `neat-core`).
+
 - **Compatibility change: `neat-core v0.31.2` no longer accepts `HYPOT` or
   `HYPOTv2` squash names.** Upstream core removed both match arms, so
   `parse_squash_name` returns `UnknownSquash`. Forests' `load_incumbent` runs
