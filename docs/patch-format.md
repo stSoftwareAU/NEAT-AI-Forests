@@ -131,6 +131,10 @@ per split:  forest-P-ifN     hidden IF, bias 0
                              → Σ w·x − threshold > 0 ⇔ right
                 positive:    right child ifN (weight 1)  |  one_p (weight = right leaf)
                 negative:    left  child ifN (weight 1)  |  one_n (weight = left leaf)
+                             → a ±0.0 threshold, leaf-correction or slope edge is not
+                               emitted when its role keeps another edge, and a constant
+                               none of the emitted edges reads is not emitted either;
+                               an all-zero role keeps its last edge (Issue #160)
 root ifN ──(weight 1, untyped)──▶ output-j                       point-wise output squash
 root ifN ──(positive)──▶ output-j  and  root ifN ──(negative)──▶ output-j     IF output
 ```
@@ -231,8 +235,15 @@ enforces.
 
 NEAT-AI-scorer charges `growthCost × (hidden + synapses/10 + …)` and an extra
 `3 × growthCost / 100` per `IF` neuron (≈ `3e-9`). A stump adds 1 neuron and
-5 synapses (2 neurons / 7 synapses into an `IF` output; plus three bias-1 constants — once per creature under `shared`, once per patch under `per-patch`), so its complexity penalty is ≈ `5e-7`; an accepted patch must
-beat that *and* `--min-improvement` on the authoritative score.
+5 synapses (2 neurons / 7 synapses into an `IF` output; plus three bias-1
+constants — once per creature under `shared`, once per patch under
+`per-patch`), so its complexity penalty is ≈ `5e-7`; an accepted patch must
+beat that *and* `--min-improvement` on the authoritative score. Issue #160
+shaves the redundant part: a `±0.0` threshold edge, a zero leaf-correction
+edge and a zero slope edge are not emitted when their role keeps another
+edge, and an unused constant is not emitted at all — a zero-threshold stump
+costs 4 synapses and two constants — so the scored candidate carries no
+structure the search never meant to pay for.
 
 ## XGBoost mapping
 
