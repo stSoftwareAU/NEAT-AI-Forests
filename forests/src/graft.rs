@@ -22,6 +22,8 @@
 //!                 condition:  input-f (weight w_f per term)  and  one_c (weight = −threshold)
 //!                 positive:   right child ifN (weight 1)  |  one_p (weight = right leaf)
 //!                 negative:   left  child ifN (weight 1)  |  one_n (weight = left leaf)
+//!                 — a `±0.0` threshold, leaf-correction or slope edge is not
+//!                   emitted when its role keeps another edge (Issue #160)
 //! root ifN ──(weight 1/gain, untyped)──▶ anchor            (point-wise squash)
 //! root ifN ──(positive)──▶ anchor  and  root ifN ──(negative)──▶ anchor    (IF)
 //! ```
@@ -51,12 +53,33 @@
 //! constant neurons per patch. The two are numerically identical: every
 //! constant holds `1.0` and the weights are the same either way.
 //!
+//! A constant none of the emitted edges reads is **not emitted at all**
+//! (Issue #160): a split whose threshold is `±0.0` has no condition edge on
+//! the unity constant when a live term already decides the branch, and a leaf
+//! of exactly zero correction with live slopes has no branch edge on it — so
+//! a patch may create two constants instead of three, and under shared
+//! ownership a later patch that needs the third creates it then.
+//!
 //! That condition shape — the split point as a **weight** on a bias-1
 //! constant rather than the bias of a per-split IDENTITY neuron — is
 //! NEAT-AI-core's own (`neat_core::decision_tree`, NEAT-AI-core #555), which
 //! keeps every threshold and leaf where training can reach it. Because the root
 //! feeds the output neuron's *pre-squash* sum with weight 1, a leaf of exactly
 //! `0.0` leaves every record in that region bit-identical to the incumbent.
+//!
+//! ## No redundant zero-weight synapses (Issue #160)
+//!
+//! Before an edge is described the emitter asks NEAT-AI-core's shared
+//! role-aware exact-zero rule (`neat_core::redundant_zero_role_edges`,
+//! NEAT-AI-core #893) which of the role's edges are redundant: a finite
+//! `±0.0` weight from an input or a constant, in a role that keeps another
+//! edge. The rule is the single owner of the decision — the graft never
+//! re-implements the guard — and it keeps the **last** qualifying edge of an
+//! all-zero role (a zero branch, an all-zero condition) so the shared
+//! validator's rule 12 still sees one edge per role. The scored candidate is
+//! exactly the emitted creature: no pruning happens between emission and the
+//! scorer, so the structural penalty the scorer charges is the one for the
+//! shape the search produced.
 //!
 //! The finished creature is emitted in NEAT-AI's canonical order — new
 //! constants ahead of the first hidden neuron, synapses ascending by
@@ -90,8 +113,8 @@ use std::fmt;
 use neat_core::topology_ops::{STRUCTURAL_VALID, validate_structural_integrity};
 use neat_core::{
     CompiledNetwork, CreatureExport, IfNodeSpec, NeuronExport, RelaySpec, SquashType, SynapseType,
-    ValidateOptions, ValidationFailure, compile_creature, creature_validate, graft_if_nodes,
-    graft_relay_node, validate_no_duplicate_synapses,
+    ValidateOptions, ValidationFailure, ZeroEdgeSource, compile_creature, creature_validate,
+    graft_if_nodes, graft_relay_node, redundant_zero_role_edges, validate_no_duplicate_synapses,
 };
 
 use crate::config::{GraftConstants, IfCorrection};
@@ -257,6 +280,10 @@ struct Emitter<'a> {
     /// The root's target and every neuron it feeds: a condition reading any
     /// of them would feed itself.
     downstream: HashSet<&'a str>,
+    /// Which of the three bias-1 constants (condition, positive, negative)
+    /// at least one surviving edge reads. A constant none of them reads is
+    /// not emitted (Issue #160).
+    used: [bool; 3],
 }
 
 impl Emitter<'_> {
@@ -286,7 +313,12 @@ impl Emitter<'_> {
                 } else {
                     self.ones.negative.clone()
                 };
-                let mut out = Vec::with_capacity(slopes.len() + 1);
+                // Slopes first, then the correction — the exact order the
+                // `IF` kernel sums a branch, and the order the shared rule
+                // reads before deciding which `±0.0` edges are redundant
+                // (Issue #160).
+                let mut edges: Vec<(ZeroEdgeSource, String, f64)> =
+                    Vec::with_capacity(slopes.len() + 1);
                 let mut seen = HashSet::new();
                 for t in slopes {
                     if t.neuron.is_some() {
@@ -306,9 +338,38 @@ impl Emitter<'_> {
                             t.feature
                         )));
                     }
-                    out.push((format!("input-{}", t.feature), f64::from(t.weight)));
+                    edges.push((
+                        ZeroEdgeSource::Input,
+                        format!("input-{}", t.feature),
+                        f64::from(t.weight),
+                    ));
                 }
-                out.push((one, f64::from(*correction)));
+                edges.push((
+                    ZeroEdgeSource::Constant,
+                    one.clone(),
+                    f64::from(*correction),
+                ));
+                // The shared role-aware zero rule (NEAT-AI-core #893) owns the
+                // decision: drop redundant exact-zero terms, keep the last one
+                // when the branch would otherwise be empty.
+                let drop: HashSet<usize> = redundant_zero_role_edges(
+                    &edges
+                        .iter()
+                        .map(|(kind, _, weight)| (*kind, *weight))
+                        .collect::<Vec<_>>(),
+                )
+                .into_iter()
+                .collect();
+                let mut out = Vec::with_capacity(edges.len());
+                for (i, (_, source, weight)) in edges.iter().enumerate() {
+                    if drop.contains(&i) {
+                        continue;
+                    }
+                    out.push((source.clone(), *weight));
+                    if source == &one {
+                        self.used[usize::from(!positive) + 1] = true;
+                    }
+                }
                 Ok(out)
             }
             Node::Split { .. } => Ok(vec![(self.emit(node)?, 1.0)]),
@@ -332,6 +393,12 @@ impl Emitter<'_> {
                 let mut spec = IfNodeSpec::new(uuid.clone(), 0.0);
                 let mut seen = HashSet::new();
                 let mut seen_neurons = HashSet::new();
+                // Term edges first, the threshold edge last — the order the
+                // `IF` kernel sums a condition and the order the shared rule
+                // reads before deciding which `±0.0` edges are redundant
+                // (Issue #160).
+                let mut condition_edges: Vec<(ZeroEdgeSource, String, f64)> =
+                    Vec::with_capacity(condition.terms.len() + 1);
                 for t in &condition.terms {
                     if let Some(source) = &t.neuron {
                         // A learned feature already on the creature (Issue
@@ -346,7 +413,11 @@ impl Emitter<'_> {
                         if !seen_neurons.insert(source.as_str()) {
                             return Err(GraftError::DuplicateSynapse(format!("{source} → {uuid}")));
                         }
-                        spec = spec.with_condition(source.clone(), f64::from(t.weight));
+                        condition_edges.push((
+                            ZeroEdgeSource::Unbounded,
+                            source.clone(),
+                            f64::from(t.weight),
+                        ));
                         continue;
                     }
                     if t.feature >= self.input {
@@ -361,12 +432,39 @@ impl Emitter<'_> {
                             t.feature
                         )));
                     }
-                    spec = spec.with_condition(format!("input-{}", t.feature), f64::from(t.weight));
+                    condition_edges.push((
+                        ZeroEdgeSource::Input,
+                        format!("input-{}", t.feature),
+                        f64::from(t.weight),
+                    ));
                 }
                 // The split point rides as a weight on the shared condition
-                // constant: Σ w·x − threshold > 0 ⇔ right.
-                spec = spec
-                    .with_condition(self.ones.condition.clone(), f64::from(-condition.threshold));
+                // constant: Σ w·x − threshold > 0 ⇔ right. A `±0.0`
+                // threshold beside a live term is redundant and is not
+                // emitted (Issue #160); an all-zero condition keeps this
+                // edge as the required last one.
+                condition_edges.push((
+                    ZeroEdgeSource::Constant,
+                    self.ones.condition.clone(),
+                    f64::from(-condition.threshold),
+                ));
+                let drop: HashSet<usize> = redundant_zero_role_edges(
+                    &condition_edges
+                        .iter()
+                        .map(|(kind, _, weight)| (*kind, *weight))
+                        .collect::<Vec<_>>(),
+                )
+                .into_iter()
+                .collect();
+                for (i, (_, source, weight)) in condition_edges.iter().enumerate() {
+                    if drop.contains(&i) {
+                        continue;
+                    }
+                    spec = spec.with_condition(source.clone(), *weight);
+                    if source == &self.ones.condition {
+                        self.used[0] = true;
+                    }
+                }
                 for (src, w) in right_sources {
                     spec = spec.with_positive(src, w);
                 }
@@ -886,6 +984,7 @@ pub fn graft_patch_options(
         } else {
             downstream_of(incumbent, &target_uuid)
         },
+        used: [false; 3],
     };
     let root_uuid = em.emit(&patch.root)?;
     // How the correction enters the anchor depends on the anchor's squash:
@@ -938,6 +1037,21 @@ pub fn graft_patch_options(
         };
     }
 
+    // Issue #160 — a constant none of the emitted edges reads has no
+    // consumer: don't create it. A reused incumbent constant stays, of
+    // course; only the constants this graft would introduce are filtered.
+    // The shared zero rule (NEAT-AI-core #893) already guaranteed every role
+    // keeps its required edge, so a dropped constant is always truly unused.
+    let used_names: HashSet<&str> = em
+        .used
+        .iter()
+        .enumerate()
+        .filter_map(|(i, used)| used.then_some(ones[i].as_str()))
+        .collect();
+    let new_constants: Vec<NeuronExport> = new_constants
+        .into_iter()
+        .filter(|c| used_names.contains(c.uuid.as_str()))
+        .collect();
     // New constants go in front of the first non-constant neuron:
     // `creature_validate` rule 11 rejects a constant that follows a hidden one.
     let base = with_constants(incumbent, new_constants, first_output);
@@ -1787,17 +1901,20 @@ mod tests {
             let (creature, added) =
                 graft_patches_with(&inc, &[a.clone(), b.clone()], constants).unwrap();
             assert_eq!(added.len(), 2);
-            assert_eq!(added[0].len(), 4);
+            // Patch a's threshold is 0.0, so its condition constant is never
+            // created (Issue #160): two constants plus its IF node.
+            assert_eq!(added[0].len(), 3);
             match constants {
-                // The second patch finds the first patch's constants…
+                // The second patch finds the first patch's constants… and
+                // creates the condition constant its nonzero threshold needs.
                 GraftConstants::Shared => {
-                    assert_eq!(added[1].len(), 1);
+                    assert_eq!(added[1].len(), 2);
                     assert_eq!(constant_uuids(&creature).len(), 3);
                 }
                 // …or brings its own three.
                 GraftConstants::PerPatch => {
                     assert_eq!(added[1].len(), 4);
-                    assert_eq!(constant_uuids(&creature).len(), 6);
+                    assert_eq!(constant_uuids(&creature).len(), 5);
                 }
             }
             let mut base = compile_creature(&inc).unwrap();
@@ -1820,8 +1937,9 @@ mod tests {
         let json = neat_core::creature_to_json(&g.creature).unwrap();
         let back = neat_core::parse_creature_json(&json).unwrap();
         assert_eq!(back, g.creature);
-        // All three roles survive the round trip — two condition edges, since
-        // the split point rides on the shared condition constant (Issue #42).
+        // All three roles survive the round trip. The split point of this
+        // stump is 0.0, so its `-0.0` condition edge is redundant and not
+        // emitted (Issue #160) — one condition edge, from the input term.
         // Their *listed* order follows the canonical `(from, to)` synapse order
         // (Issue #39), not the order they were described in, so compare the set.
         let mut roles: Vec<_> = back
@@ -1830,7 +1948,7 @@ mod tests {
             .filter_map(|s| s.synapse_type.clone())
             .collect();
         roles.sort();
-        assert_eq!(roles, ["condition", "condition", "negative", "positive"]);
+        assert_eq!(roles, ["condition", "negative", "positive"]);
         assert!(json.contains("\"IF\""));
     }
 
@@ -1948,15 +2066,17 @@ mod tests {
             constant_uuids(&shared.creature),
             ["const-1", "const-half", "forest-one-a", "forest-one-b"]
         );
-        // The reused constant takes the first role (condition); the positive
-        // leaf is a weight on the next shared constant.
+        // The patch's threshold is 0.0, so its `-0.0` condition edge is
+        // redundant (Issue #160): the reused constant stays on the creature
+        // but gains no edge, and the two roles the patch does read are the
+        // two fresh constants.
         assert!(
-            shared
+            !shared
                 .creature
                 .synapses
                 .iter()
-                .any(|s| s.from_uuid == "const-1"
-                    && s.synapse_type.as_deref() == Some("condition"))
+                .any(|s| s.from_uuid == "const-1" && s.to_uuid.starts_with("forest-")),
+            "the zero-threshold graft reads nothing through the reused constant"
         );
         assert!(
             shared
@@ -1977,10 +2097,10 @@ mod tests {
             [
                 "const-1",
                 "const-half",
-                &format!("{prefix}-one-c"),
                 &format!("{prefix}-one-p"),
                 &format!("{prefix}-one-n"),
-            ]
+            ],
+            "the unused condition constant is not created (Issue #160)"
         );
         assert!(
             !per_patch
@@ -2078,11 +2198,12 @@ mod tests {
             };
             assert_eq!(failure.reason, "NEURON_ORDER");
             // `const-1` — the misplaced constant — follows the two implicit
-            // inputs, the constants the graft created (two under `shared`,
-            // which reuses `const-1` itself, three per patch) and `hidden-0`.
+            // inputs, the constants the graft created (two in either mode:
+            // the zero threshold leaves the condition constant uncreated,
+            // Issue #160) and `hidden-0`.
             let index = match constants {
                 GraftConstants::Shared => 5,
-                GraftConstants::PerPatch => 6,
+                GraftConstants::PerPatch => 5,
             };
             assert_eq!(failure.neuron_index, Some(index), "{constants:?}");
             assert!(failure.message.contains("const-1"), "{}", failure.message);
@@ -2614,7 +2735,10 @@ mod tests {
                     .collect();
                 let inc = creature_carrying(3, &extra);
                 let what = format!("{k} pre-existing bias-1 constants ({constants:?})");
-                let patch = Patch::new(0, Node::stump(0, 0.0, -0.03, 0.05), Provenance::default());
+                // A nonzero threshold, so every role reads its constant — this
+                // test is about three distinct sources, and the zero-threshold
+                // case is covered by the Issue #160 regressions below.
+                let patch = Patch::new(0, Node::stump(0, 0.1, -0.03, 0.05), Provenance::default());
                 let g = assert_graft_is_sound(&inc, &patch, &what, constants);
                 let want = match constants {
                     GraftConstants::Shared => k.max(3),
@@ -2693,7 +2817,7 @@ mod tests {
         ];
         for (what, extra) in cases {
             let inc = creature_carrying(3, &extra);
-            let patch = Patch::new(0, Node::stump(1, 0.0, -0.02, 0.06), Provenance::default());
+            let patch = Patch::new(0, Node::stump(1, 0.25, -0.02, 0.06), Provenance::default());
             let g = assert_graft_is_sound(&inc, &patch, what, GraftConstants::Shared);
             // Nothing pre-existing was repurposed.
             for n in &extra {
@@ -2723,7 +2847,10 @@ mod tests {
     /// repurposing what is there.
     #[test]
     fn the_per_patch_constant_names_being_taken_never_blocks_a_graft() {
-        let patch = Patch::new(0, Node::stump(1, 0.0, -0.02, 0.06), Provenance::default());
+        // Nonzero threshold: every role reads its constant, so this test
+        // keeps proving names-being-taken never blocks a three-constant
+        // graft; zero-threshold cases are the Issue #160 regressions.
+        let patch = Patch::new(0, Node::stump(1, 0.25, -0.02, 0.06), Provenance::default());
         let prefix = format!("forest-{}", patch.id());
         let cases: Vec<(&str, Vec<NeuronExport>)> = vec![
             (
@@ -2846,8 +2973,10 @@ mod tests {
                 let want = match constants {
                     // Created once for the creature (#43)…
                     GraftConstants::Shared => 3,
-                    // …or three per patch (Issue #56).
-                    GraftConstants::PerPatch => 3 * patches.len(),
+                    // …or three per patch (Issue #56) — minus the one
+                    // condition constant the first patch's zero threshold
+                    // never reads (Issue #160).
+                    GraftConstants::PerPatch => 3 * patches.len() - 1,
                 };
                 assert_eq!(
                     bias_one_uuids(&stacked).len(),
@@ -3075,5 +3204,283 @@ mod tests {
         assert!(err.to_string().contains("input-0"), "{err}");
         // A creature without duplicates still clears the same gate.
         assert_valid(&identity_creature(2, 1)).expect("a clean creature passes");
+    }
+    // ------------------------------------------------------------------
+    // Issue #160 — no redundant zero-weight synapses
+    // ------------------------------------------------------------------
+
+    /// The `(from, weight)` pairs of `node`'s inbound edges of `role`, in
+    /// listing order.
+    fn role_edges(creature: &CreatureExport, node: &str, role: &str) -> Vec<(String, f64)> {
+        creature
+            .synapses
+            .iter()
+            .filter(|s| s.to_uuid == node && s.synapse_type.as_deref() == Some(role))
+            .map(|s| (s.from_uuid.clone(), s.weight))
+            .collect()
+    }
+
+    /// A split whose threshold is `±0.0` has a nonzero condition term, so the
+    /// unity-constant condition edge of weight `∓0.0` is redundant and must
+    /// not be emitted; a `±small` nonzero threshold keeps it.
+    #[test]
+    fn zero_thresholds_drop_the_condition_edge_and_nonzero_thresholds_keep_it() {
+        for constants in MODES {
+            for (threshold, keep) in [
+                (0.0f32, false),
+                (-0.0f32, false),
+                (f32::MIN_POSITIVE, true),
+                (-f32::MIN_POSITIVE, true),
+            ] {
+                let inc = identity_creature(2, 1);
+                let patch = Patch::new(
+                    0,
+                    Node::stump(0, threshold, -0.1, 0.2),
+                    Provenance::default(),
+                );
+                let g = graft_patch_with(&inc, &patch, constants).unwrap();
+                assert_creature_is_valid(&g.creature, "zero-threshold graft");
+                let prefix = format!("forest-{}", patch.id());
+                let node = format!("{prefix}-if0");
+                let edges = role_edges(&g.creature, &node, "condition");
+                assert_eq!(
+                    edges.len(),
+                    1 + usize::from(keep),
+                    "{constants:?} threshold {threshold:?}: {edges:?}"
+                );
+                assert_eq!(edges[0], ("input-0".to_string(), 1.0));
+                if keep {
+                    assert_eq!(
+                        edges[1],
+                        (
+                            one_names(constants, &prefix)[0].clone(),
+                            f64::from(-threshold)
+                        )
+                    );
+                }
+                assert_graft_matches_evaluator_with(&inc, &patch, 1e-6, constants);
+            }
+        }
+    }
+
+    /// A zero leaf correction drops its branch-constant edge when a nonzero
+    /// slope keeps the branch alive; a zero slope drops its input edge when
+    /// the correction keeps the branch alive.
+    #[test]
+    fn zero_leaf_corrections_and_slopes_drop_when_the_branch_survives() {
+        for constants in MODES {
+            let patch = Patch::new(
+                0,
+                Node::Split {
+                    condition: Condition::axis(0, 0.5),
+                    left: Box::new(Node::linear_leaf(-0.3, vec![(1, 0.25)])),
+                    right: Box::new(Node::linear_leaf(0.0, vec![(1, -0.25)])),
+                },
+                Provenance::default(),
+            );
+            let inc = identity_creature(3, 1);
+            let first = graft_patch_with(&inc, &patch, constants).unwrap();
+            assert_creature_is_valid(&first.creature, "zero-correction graft");
+            let prefix = format!("forest-{}", patch.id());
+            let node = format!("{prefix}-if0");
+            let names = one_names(constants, &prefix);
+            let positive = role_edges(&first.creature, &node, "positive");
+            assert!(
+                !positive.iter().any(|(f, _)| *f == names[1]),
+                "{constants:?}: the zero correction edge is dropped: {positive:?}"
+            );
+            assert_eq!(positive, vec![("input-1".to_string(), -0.25)]);
+            // Zero slope on the negative branch: the input edge goes, the
+            // correction stays.
+            let patch = Patch::new(
+                0,
+                Node::Split {
+                    condition: Condition::axis(0, 0.5),
+                    left: Box::new(Node::linear_leaf(-0.3, vec![(1, 0.0)])),
+                    right: Box::new(Node::leaf(0.4)),
+                },
+                Provenance::default(),
+            );
+            let second = graft_patch_with(&first.creature, &patch, constants).unwrap();
+            assert_creature_is_valid(&second.creature, "zero-slope graft");
+            let prefix = format!("forest-{}", patch.id());
+            let node = format!("{prefix}-if0");
+            let negative = role_edges(&second.creature, &node, "negative");
+            assert!(
+                !negative.iter().any(|(f, _)| f.starts_with("input-")),
+                "{constants:?}: the zero slope edge is dropped: {negative:?}"
+            );
+            // Exactly the correction edge remains, from whichever bias-1
+            // constant the allocation assigned to the negative role.
+            assert_eq!(negative.len(), 1, "{constants:?}: {negative:?}");
+            assert_eq!(negative[0].1, f64::from(-0.3f32));
+            assert!(bias_one_uuids(&second.creature).contains(&negative[0].0));
+            assert_graft_matches_evaluator_with(&inc, &patch, 1e-6, constants);
+        }
+    }
+
+    /// A branch with nothing but a zero correction keeps that zero edge — it
+    /// is the required edge of the role, not a redundancy.
+    #[test]
+    fn an_all_zero_branch_keeps_its_required_zero_edge() {
+        for constants in MODES {
+            let inc = identity_creature(2, 1);
+            let patch = Patch::new(0, Node::stump(0, 0.0, 0.0, 1.0), Provenance::default());
+            let g = graft_patch_with(&inc, &patch, constants).unwrap();
+            assert_creature_is_valid(&g.creature, "zero-branch graft");
+            let prefix = format!("forest-{}", patch.id());
+            let node = format!("{prefix}-if0");
+            let names = one_names(constants, &prefix);
+            assert_eq!(
+                role_edges(&g.creature, &node, "negative"),
+                vec![(names[2].clone(), 0.0)],
+                "the zero branch is the required negative edge"
+            );
+            assert_graft_matches_evaluator_with(&inc, &patch, 1e-6, constants);
+        }
+    }
+
+    /// When every condition term is zero the last candidate — the threshold
+    /// edge — stays, so rule 12 still sees a condition edge.
+    #[test]
+    fn the_required_last_condition_edge_stays() {
+        for constants in MODES {
+            let inc = identity_creature(2, 1);
+            let patch = Patch::new(
+                0,
+                Node::Split {
+                    condition: Condition {
+                        terms: vec![Term::input(0, 0.0)],
+                        threshold: 0.0,
+                    },
+                    left: Box::new(Node::leaf(0.0)),
+                    right: Box::new(Node::leaf(1.0)),
+                },
+                Provenance::default(),
+            );
+            let g = graft_patch_with(&inc, &patch, constants).unwrap();
+            assert_creature_is_valid(&g.creature, "all-zero condition graft");
+            let prefix = format!("forest-{}", patch.id());
+            let node = format!("{prefix}-if0");
+            let names = one_names(constants, &prefix);
+            assert_eq!(
+                role_edges(&g.creature, &node, "condition"),
+                vec![(names[0].clone(), -0.0)],
+                "the threshold edge is the required last condition edge"
+            );
+            // The condition never changes sign, so the branch-coverage oracle
+            // would refuse the fixture; compare activations directly instead.
+            let mut base = compile_creature(&inc).unwrap();
+            let mut cand = compile_creature(&g.creature).unwrap();
+            for rec in [[0.5f32, 0.0], [-0.5, 0.0], [0.0, 0.0]] {
+                let delta = cand.activate(&rec, 1)[0] - base.activate(&rec, 1)[0];
+                assert_eq!(delta, patch.evaluate(&rec), "{constants:?} {rec:?}");
+            }
+        }
+    }
+
+    /// Replaying a learning re-grafts the same patch onto the same creature
+    /// and must emit the identical creature, byte for byte.
+    #[test]
+    fn replayed_grafts_emit_the_same_creature() {
+        for constants in MODES {
+            let inc = small_mlp(4);
+            let patch = Patch::new(
+                0,
+                Node::Split {
+                    condition: Condition::axis(0, 0.0),
+                    left: Box::new(Node::linear_leaf(0.0, vec![(1, 0.1)])),
+                    right: Box::new(Node::stump(2, -0.0, 0.0, 0.3)),
+                },
+                Provenance::default(),
+            );
+            let first = graft_patch_with(&inc, &patch, constants).unwrap();
+            let again = graft_patch_with(&inc, &patch, constants).unwrap();
+            assert_eq!(
+                first.creature, again.creature,
+                "{constants:?}: replay emits the same creature"
+            );
+        }
+    }
+
+    /// A constant none of the emitted edges reads is not emitted at all: the
+    /// patch's own condition constant under per-patch ownership, and
+    /// `forest-one-a` under shared ownership until a later graft needs it.
+    #[test]
+    fn a_constant_no_consumer_reads_is_not_emitted() {
+        let inc = identity_creature(2, 1);
+        let patch = Patch::new(0, Node::stump(0, 0.0, -0.1, 0.2), Provenance::default());
+        let names = one_names(GraftConstants::PerPatch, &format!("forest-{}", patch.id()));
+        let (per_patch, added) =
+            graft_patches_with(&inc, std::slice::from_ref(&patch), GraftConstants::PerPatch)
+                .unwrap();
+        assert_creature_is_valid(&per_patch, "per-patch zero-threshold graft");
+        assert!(
+            !per_patch.neurons.iter().any(|n| n.uuid == names[0]),
+            "the patch's condition constant has no consumer and is not emitted"
+        );
+        assert!(per_patch.neurons.iter().any(|n| n.uuid == names[1]));
+        assert!(per_patch.neurons.iter().any(|n| n.uuid == names[2]));
+        assert_eq!(added[0].len(), 3, "two constants plus the IF node");
+
+        let (shared, _) =
+            graft_patches_with(&inc, std::slice::from_ref(&patch), GraftConstants::Shared).unwrap();
+        assert_creature_is_valid(&shared, "shared zero-threshold graft");
+        assert!(
+            !shared.neurons.iter().any(|n| n.uuid == "forest-one-a"),
+            "no consumer yet, so the shared condition constant is not created"
+        );
+        let second = Patch::new(0, Node::stump(0, 0.5, -0.1, 0.2), Provenance::default());
+        let (shared, _) = graft_patches_with(
+            &shared,
+            std::slice::from_ref(&second),
+            GraftConstants::Shared,
+        )
+        .unwrap();
+        assert!(
+            shared.neurons.iter().any(|n| n.uuid == "forest-one-a"),
+            "the later graft that needs the condition constant creates it"
+        );
+    }
+
+    /// Records exactly on the strict `> 0` boundary — both signs of zero and
+    /// the smallest representable step — take the same branch as the abstract
+    /// evaluator, with the redundant `±0.0` edge gone.
+    #[test]
+    fn boundary_records_keep_the_strict_branch_decision() {
+        for constants in MODES {
+            let inc = identity_creature(2, 1);
+            let patch = Patch::new(0, Node::stump(0, 0.0, -1.0, 2.0), Provenance::default());
+            let g = graft_patch_with(&inc, &patch, constants).unwrap();
+            let mut base = compile_creature(&inc).unwrap();
+            let mut cand = compile_creature(&g.creature).unwrap();
+            for rec in [
+                [0.0f32, 0.0],
+                [-0.0, 0.0],
+                [f32::MIN_POSITIVE, 0.0],
+                [-f32::MIN_POSITIVE, 0.0],
+                [0.5, 0.0],
+                [-0.5, 0.0],
+            ] {
+                let delta = cand.activate(&rec, 1)[0] - base.activate(&rec, 1)[0];
+                assert_eq!(
+                    delta,
+                    patch.evaluate(&rec),
+                    "boundary {rec:?} under {constants:?}"
+                );
+            }
+        }
+    }
+
+    /// The structural cost of the redundancy: a zero-threshold stump graft
+    /// adds four synapses, not five, and the condition constant it never
+    /// reads is not among the added neurons.
+    #[test]
+    fn a_zero_threshold_graft_costs_one_synapse_and_one_constant_less() {
+        let inc = identity_creature(2, 1);
+        let patch = Patch::new(0, Node::stump(0, 0.0, -0.1, 0.2), Provenance::default());
+        let g = graft_patch(&inc, &patch).unwrap();
+        assert_eq!(g.added_synapses, 4, "no redundant ±0.0 condition edge");
+        assert_eq!(g.added_neurons, 3, "two constants and the IF node");
     }
 }

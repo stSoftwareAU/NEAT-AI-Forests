@@ -7,6 +7,27 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **Grafts no longer emit redundant zero-weight synapses (Issue #160).** A
+  split whose threshold is `±0.0`, a leaf correction of exactly zero and a
+  zero slope no longer emit their `±0.0` role edge when the role keeps
+  another edge; an all-zero role keeps its last edge so validation rule 12
+  still sees one edge per role, and a constant none of the emitted edges
+  reads (the patch's condition constant under a zero threshold, say) is not
+  emitted at all. The decision is NEAT-AI-core's shared role-aware
+  exact-zero rule (`neat_core::redundant_zero_role_edges`,
+  NEAT-AI-core #893) — no local copy, no epsilon — and the scored candidate
+  is exactly the emitted creature, so the structural penalty the scorer
+  charges is the one for the shape the search produced. Predictions are
+  unchanged (a `±0.0` term adds nothing to a finite sum, and both signs of
+  zero select the same strict-`> 0` branch), replay of a patch emits the
+  identical creature, and the authoritative scorer reports identical error
+  with a leaner structure.
+
+- Synchronise the released family dependencies to `neat-core v0.31.12`
+  (the role-aware exact zero-weight pruning, NEAT-AI-core #893, which the
+  graft emission above consumes) and `neat-ai-rebase v0.1.24` (the pin moved
+  there first, so `Cargo.lock` keeps one `neat-core`).
+
 - **Compatibility change: `neat-core v0.31.2` no longer accepts `HYPOT` or
   `HYPOTv2` squash names.** Upstream core removed both match arms, so
   `parse_squash_name` returns `UnknownSquash`. Forests' `load_incumbent` runs

@@ -25,6 +25,7 @@ use neat_ai_forests::scorer::{
 };
 use neat_ai_forests::{CancelToken, establish_baseline, run_forests};
 use neat_core::training_data::TrainingDataConfig;
+use neat_core::{IfNodeSpec, graft_if_node};
 
 fn scorer_binary() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("NEAT_SCORER_BIN") {
@@ -227,6 +228,134 @@ fn real_scorer_baseline_parity_and_if_graft_agree_with_local_forward_pass() {
         .unwrap();
     assert_eq!(sampled["baseline"].sample_rate, Some(0.2));
     assert!(sampled["baseline"].record_count < 500);
+}
+
+/// Issue #160 — the shape a graft emits now (no redundant ±0.0 edges, no
+/// unused constants) scores the **identical** error to the pre-#160 shape
+/// (hand-built here with the redundant edges), and — while every magnitude
+/// is at most 1 — a better score: one fewer synapse per dropped edge with
+/// the magnitude-average unchanged, since a zero weight adds nothing to it.
+/// A second, honest case with a magnitude-10 leaf shows the scorer's
+/// magnitude-average term: dropping zero entries raises the mean penalty,
+/// which can outweigh the structural saving — the search still scores the
+/// emitted candidate, so nothing needs the old shape back.
+#[test]
+fn issue_160_redundant_zero_edges_are_free_to_drop_under_the_scorer() {
+    let bin = require_scorer!();
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, train) = fixture(tmp.path(), 500);
+    let scorer = ExternalScorer {
+        binary: bin,
+        extra_args: vec!["--gpu".into(), "off".into()],
+    };
+    let inc = small_mlp(3);
+    // A representative mixed patch: zero threshold, a zero leaf with a live
+    // slope, and a live leaf with a zero slope.
+    let patch = Patch::new(
+        0,
+        Node::Split {
+            condition: neat_ai_forests::patch::Condition::axis(0, 0.0),
+            left: Box::new(Node::linear_leaf(-0.1, vec![(1, 0.0)])),
+            right: Box::new(Node::linear_leaf(0.0, vec![(2, 0.3)])),
+        },
+        Provenance::default(),
+    );
+    let emitted = graft_patch(&inc, &patch).unwrap().creature;
+    // The pre-#160 emission of the same patch, by hand: every edge present,
+    // including the ±0.0 threshold edge and the zero branch edge.
+    let old = graft_if_node(
+        &inc,
+        &IfNodeSpec::new("old-if0", 0.0)
+            .with_constant("old-one-c", 1.0)
+            .with_constant("old-one-p", 1.0)
+            .with_constant("old-one-n", 1.0)
+            .with_condition("input-0", 1.0)
+            .with_condition("old-one-c", -0.0)
+            .with_positive("old-one-p", 0.0)
+            .with_positive("input-2", 0.3)
+            .with_negative("old-one-n", -0.1)
+            .with_negative("input-1", 0.0)
+            .with_target("output-0", 1.0),
+    )
+    .expect("old shape builds");
+
+    // The same patch with a magnitude-10 leaf, where the scorer's
+    // magnitude-average term can move against the structural saving.
+    let big_patch = Patch::new(
+        0,
+        Node::Split {
+            condition: neat_ai_forests::patch::Condition::axis(0, 0.0),
+            left: Box::new(Node::leaf(-0.1)),
+            right: Box::new(Node::leaf(10.0)),
+        },
+        Provenance::default(),
+    );
+    let big_emitted = graft_patch(&inc, &big_patch).unwrap().creature;
+    let big_old = graft_if_node(
+        &inc,
+        &IfNodeSpec::new("big-old-if0", 0.0)
+            .with_constant("big-old-one-c", 1.0)
+            .with_constant("big-old-one-p", 1.0)
+            .with_constant("big-old-one-n", 1.0)
+            .with_condition("input-0", 1.0)
+            .with_condition("big-old-one-c", -0.0)
+            .with_positive("big-old-one-p", 10.0)
+            .with_negative("big-old-one-n", -0.1)
+            .with_target("output-0", 1.0),
+    )
+    .expect("big old shape builds");
+
+    let dir = tmp.path().join("cohort");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, c) in [
+        ("baseline", &inc),
+        ("emitted", &emitted),
+        ("old", &old),
+        ("big-emitted", &big_emitted),
+        ("big-old", &big_old),
+    ] {
+        std::fs::write(
+            dir.join(format!("{name}.json")),
+            neat_core::creature_to_json(c).unwrap(),
+        )
+        .unwrap();
+    }
+    let results = scorer
+        .score_directory(&dir, &train, ScorerMode::Full)
+        .unwrap();
+    for (name, old_name) in [("emitted", "old"), ("big-emitted", "big-old")] {
+        println!(
+            "#160 {name}: {} neurons / {} synapses — error {:.9} vs {:.9}, score {:.12} vs {:.12}",
+            match name {
+                "emitted" => emitted.neurons.len(),
+                _ => big_emitted.neurons.len(),
+            },
+            match name {
+                "emitted" => emitted.synapses.len(),
+                _ => big_emitted.synapses.len(),
+            },
+            results[name].error,
+            results[old_name].error,
+            results[name].score,
+            results[old_name].score,
+        );
+        assert_eq!(
+            results[name].error, results[old_name].error,
+            "{name}: dropping ±0.0 edges must not move the authoritative error"
+        );
+    }
+    // All magnitudes ≤ 1: a zero edge adds nothing to the magnitude-average,
+    // so the leaner shape can only score better.
+    assert!(
+        results["emitted"].score >= results["old"].score,
+        "emitted {} vs old {}",
+        results["emitted"].score,
+        results["old"].score
+    );
+    // Structural delta: three redundant edges and the two constants none of
+    // the emitted edges read (condition and positive) are gone.
+    assert_eq!(emitted.synapses.len(), old.synapses.len() - 3);
+    assert_eq!(emitted.neurons.len(), old.neurons.len() - 2);
 }
 
 #[test]

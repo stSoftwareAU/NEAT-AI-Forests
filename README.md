@@ -257,7 +257,7 @@ experiment back on the table.
 | `--boost-rounds` | `1` | boosting rounds on the sample: subtract the best patch, search again; bundle prefixes verified in one scorer call |
 | `--combo-candidates` | `4` | combinations: top-2…top-N distinct discoveries stacked on one clone, plus ordinary full-scored positive near-winners carried forward; cohort rankings alone are not carried |
 | `--candidates` | `64` | maximum grafted candidates per iteration |
-| `--graft-constants` | `shared` | who owns a graft's three bias-1 constants: `shared` (one set per creature) or `per-patch` (`forest-<patch id>-one-c/p/n`, three extra constant neurons per patch, blast radius of one patch) |
+| `--graft-constants` | `shared` | who owns a graft's three bias-1 constants: `shared` (one set per creature) or `per-patch` (`forest-<patch id>-one-c/p/n`, up to three extra constant neurons per patch — a `±0.0` threshold/leaf/slope edge is not emitted, nor a constant none of the emitted edges reads, Issue #160 — blast radius of one patch) |
 | `--if-correction` | `typed-pair` | how a correction reaches both branches of an `IF` anchor: `typed-pair` (one source feeding both roles — a neuron cheaper, and what every engine agrees on from @stsoftware/neat-ai 6.6.40 and a `rust_scorer` built against neat-core 0.10.6) or `relay` (an IDENTITY neuron per graft, for creatures that must load under an older engine) |
 | `--ranking-mode` | `legacy` | `legacy` screen/promotion or `exact` full-corpus cohort ranking followed by ordinary winner/parent verification; older scorers fall back to legacy |
 | `--screen-sample-rate` | `0.05` | sample rate; 0 disables; legacy skips it when the cohort fits `--promote-count`; exact uses it for diagnostics when `--explore-quota` is positive |
