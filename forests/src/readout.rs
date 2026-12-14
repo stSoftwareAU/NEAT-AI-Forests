@@ -1494,6 +1494,7 @@ mod tests {
 
     /// The fixture with a constant-fed positive condition and a live `MINIMUM`
     /// clamp (`min(0.8·input-2, feat) + 0.1`) feeding the `IF` untyped.
+    #[allow(clippy::needless_update)]
     fn live_fixture() -> CreatureExport {
         let mut c = fixture();
         let neuron = |uuid: &str, kind: &str, bias: f64, squash: Option<&str>| NeuronExport {
@@ -1502,12 +1503,14 @@ mod tests {
             uuid: uuid.into(),
             bias,
             squash: squash.map(str::to_string),
+            ..Default::default()
         };
         let syn = |from: &str, to: &str, weight: f64, role: Option<&str>| SynapseExport {
             from_uuid: from.into(),
             to_uuid: to.into(),
             weight,
             synapse_type: role.map(str::to_string),
+            ..Default::default()
         };
         let i = edge(&c, "input-0", "body-if");
         c.synapses[i].weight = 0.1;
@@ -1790,6 +1793,7 @@ mod tests {
         assert!(!keeps_live_weights(&[-1.0], 1.0, &[-2.0]), "negative flip");
     }
 
+    #[allow(clippy::needless_update)]
     fn neuron_of(uuid: &str, kind: &str, bias: f64, squash: Option<&str>) -> NeuronExport {
         NeuronExport {
             id: None,
@@ -1797,15 +1801,18 @@ mod tests {
             uuid: uuid.into(),
             bias,
             squash: squash.map(str::to_string),
+            ..Default::default()
         }
     }
 
+    #[allow(clippy::needless_update)]
     fn synapse_of(from: &str, to: &str, weight: f64, role: Option<&str>) -> SynapseExport {
         SynapseExport {
             from_uuid: from.into(),
             to_uuid: to.into(),
             weight,
             synapse_type: role.map(str::to_string),
+            ..Default::default()
         }
     }
 

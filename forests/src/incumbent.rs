@@ -286,6 +286,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::needless_update)]
     fn outputs_must_be_trailing() {
         let mut c = parse_creature_json(&identity_creature_json(1, 1)).unwrap();
         c.neurons.push(neat_core::NeuronExport {
@@ -294,12 +295,14 @@ mod tests {
             uuid: "h".into(),
             bias: 0.0,
             squash: Some("IDENTITY".into()),
+            ..Default::default()
         });
         c.synapses.push(neat_core::SynapseExport {
             from_uuid: "input-0".into(),
             to_uuid: "h".into(),
             weight: 1.0,
             synapse_type: None,
+            ..Default::default()
         });
         assert!(matches!(
             validate_creature(&c),

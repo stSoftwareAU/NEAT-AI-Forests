@@ -360,12 +360,14 @@ pub mod fixtures {
 
     /// `output = input-0 + 0.001 · sum`, where the hidden neuron `sum` is
     /// `input-1 + input-2` — a learned feature the output barely uses.
+    #[allow(clippy::needless_update)]
     pub fn sum_creature() -> CreatureExport {
         let synapse = |from: &str, to: &str, weight: f64| SynapseExport {
             from_uuid: from.into(),
             to_uuid: to.into(),
             weight,
             synapse_type: None,
+            ..Default::default()
         };
         CreatureExport {
             neurons: vec![
@@ -375,6 +377,7 @@ pub mod fixtures {
                     uuid: "sum".into(),
                     bias: 0.0,
                     squash: Some("IDENTITY".into()),
+                    ..Default::default()
                 },
                 NeuronExport {
                     id: None,
@@ -382,6 +385,7 @@ pub mod fixtures {
                     uuid: "output-0".into(),
                     bias: 0.0,
                     squash: Some("IDENTITY".into()),
+                    ..Default::default()
                 },
             ],
             synapses: vec![
@@ -560,6 +564,7 @@ mod tests {
     /// `output = x0 + 0.001·(noise + konst + binary + sum)` over four hidden
     /// neurons: `noise = x0`, `konst` a constant 0.3, `binary = STEP(x1 + x2
     /// − 1)` (two values) and `sum = x1 + x2`.
+    #[allow(clippy::needless_update)]
     fn four_neuron_creature() -> CreatureExport {
         use neat_core::{NeuronExport, SynapseExport};
         let neuron = |uuid: &str, kind: &str, bias: f64, squash: &str| NeuronExport {
@@ -568,12 +573,14 @@ mod tests {
             uuid: uuid.into(),
             bias,
             squash: Some(squash.into()),
+            ..Default::default()
         };
         let synapse = |from: &str, to: &str, weight: f64| SynapseExport {
             from_uuid: from.into(),
             to_uuid: to.into(),
             weight,
             synapse_type: None,
+            ..Default::default()
         };
         CreatureExport {
             input: 3,
