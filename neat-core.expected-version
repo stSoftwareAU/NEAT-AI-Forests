@@ -134,4 +134,16 @@
 # Verified against the pinned v0.37.4 with
 # `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 # and `cargo test --workspace --all-features --locked`, which both pass.
-0.37.4
+#
+# 0.37.4 -> 0.38.2 (Issue #964 phase 2): the automatic release-pin move took
+# `forests/Cargo.toml` and `Cargo.lock` to neat-core v0.38.2 (with Rebase
+# v0.1.26, which carries the same core). The 0.38 boundary is additive: core
+# #969 derives `Default` on `NeuronExport` and `SynapseExport` so consumers can
+# migrate their struct literals to `..Default::default()` before the `frozen`
+# field lands (core #966, phase 3). Forests migrates its 43 literals (and adds
+# `#[allow(clippy::needless_update)]` to their enclosing functions while the
+# update is a no-op); no runtime behaviour changes. Verified against the pinned
+# v0.38.2 with
+# `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+# and `cargo test --workspace --all-features --locked`, which both pass.
+0.38.2
