@@ -621,6 +621,7 @@ fn free_one_names(
 ///
 /// Constants are never mutated: a reused one keeps its bias and its inward
 /// (none) and outward edges. Evolution tunes the synapse weights.
+#[allow(clippy::needless_update)]
 fn allocate_ones(
     incumbent: &CreatureExport,
     existing: &HashSet<&str>,
@@ -645,6 +646,7 @@ fn allocate_ones(
             uuid: name.clone(),
             bias: 1.0,
             squash: None,
+            ..Default::default()
         });
         ones.push(name);
     }
@@ -1180,6 +1182,7 @@ pub mod fixtures {
 
     /// Minimal forward-only creature: each output is the identity of `input-j`
     /// (or `input-0` when there are fewer inputs than outputs).
+    #[allow(clippy::needless_update)]
     pub fn identity_creature(inputs: usize, outputs: usize) -> CreatureExport {
         let neurons = (0..outputs)
             .map(|j| NeuronExport {
@@ -1188,6 +1191,7 @@ pub mod fixtures {
                 uuid: format!("output-{j}"),
                 bias: 0.0,
                 squash: Some("IDENTITY".into()),
+                ..Default::default()
             })
             .collect();
         let synapses = (0..outputs)
@@ -1196,6 +1200,7 @@ pub mod fixtures {
                 to_uuid: format!("output-{j}"),
                 weight: 1.0,
                 synapse_type: None,
+                ..Default::default()
             })
             .collect();
         CreatureExport {
@@ -1217,6 +1222,7 @@ pub mod fixtures {
     /// A creature whose single output is itself an `IF` aggregate (as the
     /// production champion's is): condition on `input-0`, positive branch
     /// `2·input-1`, negative branch `-input-2`.
+    #[allow(clippy::needless_update)]
     pub fn if_output_creature(inputs: usize) -> CreatureExport {
         assert!(inputs >= 3);
         CreatureExport {
@@ -1228,6 +1234,7 @@ pub mod fixtures {
                 uuid: "output-0".into(),
                 bias: 0.01,
                 squash: Some("IF".into()),
+                ..Default::default()
             }],
             synapses: vec![
                 SynapseExport {
@@ -1235,18 +1242,21 @@ pub mod fixtures {
                     to_uuid: "output-0".into(),
                     weight: 1.0,
                     synapse_type: Some("condition".into()),
+                    ..Default::default()
                 },
                 SynapseExport {
                     from_uuid: "input-1".into(),
                     to_uuid: "output-0".into(),
                     weight: 2.0,
                     synapse_type: Some("positive".into()),
+                    ..Default::default()
                 },
                 SynapseExport {
                     from_uuid: "input-2".into(),
                     to_uuid: "output-0".into(),
                     weight: -1.0,
                     synapse_type: Some("negative".into()),
+                    ..Default::default()
                 },
             ],
             semantic_version: Some("4.0.0".into()),
@@ -1260,6 +1270,7 @@ pub mod fixtures {
     /// gate in this module accepts: it compiles, clears
     /// `validate_structural_integrity`, and repeats no synapse pair. Grafting
     /// onto it must therefore fail on the shared validator and nothing else.
+    #[allow(clippy::needless_update)]
     pub fn constant_after_hidden_creature() -> CreatureExport {
         CreatureExport {
             input: 2,
@@ -1271,6 +1282,7 @@ pub mod fixtures {
                     uuid: "hidden-0".into(),
                     bias: 0.0,
                     squash: Some("TANH".into()),
+                    ..Default::default()
                 },
                 NeuronExport {
                     id: None,
@@ -1278,6 +1290,7 @@ pub mod fixtures {
                     uuid: "const-1".into(),
                     bias: 1.0,
                     squash: None,
+                    ..Default::default()
                 },
                 NeuronExport {
                     id: None,
@@ -1285,6 +1298,7 @@ pub mod fixtures {
                     uuid: "output-0".into(),
                     bias: 0.0,
                     squash: Some("IDENTITY".into()),
+                    ..Default::default()
                 },
             ],
             synapses: vec![
@@ -1293,24 +1307,28 @@ pub mod fixtures {
                     to_uuid: "hidden-0".into(),
                     weight: 1.0,
                     synapse_type: None,
+                    ..Default::default()
                 },
                 SynapseExport {
                     from_uuid: "input-1".into(),
                     to_uuid: "hidden-0".into(),
                     weight: 1.0,
                     synapse_type: None,
+                    ..Default::default()
                 },
                 SynapseExport {
                     from_uuid: "hidden-0".into(),
                     to_uuid: "output-0".into(),
                     weight: 1.0,
                     synapse_type: None,
+                    ..Default::default()
                 },
                 SynapseExport {
                     from_uuid: "const-1".into(),
                     to_uuid: "output-0".into(),
                     weight: 0.1,
                     synapse_type: None,
+                    ..Default::default()
                 },
             ],
             semantic_version: Some("4.0.0".into()),
@@ -1327,6 +1345,7 @@ pub mod fixtures {
     /// Nothing can be added to a `MINIMUM` neuron additively, so a graft has to
     /// walk past both clamps and attach to `body`, scaling its outward edge by
     /// the `0.5` on the way back out.
+    #[allow(clippy::needless_update)]
     pub fn min_clamped_if_creature(inputs: usize) -> CreatureExport {
         assert!(inputs >= 4);
         let neuron = |uuid: &str, kind: &str, bias: f64, squash: &str| NeuronExport {
@@ -1335,12 +1354,14 @@ pub mod fixtures {
             uuid: uuid.into(),
             bias,
             squash: Some(squash.into()),
+            ..Default::default()
         };
         let synapse = |from: &str, to: &str, weight: f64, role: Option<&str>| SynapseExport {
             from_uuid: from.into(),
             to_uuid: to.into(),
             weight,
             synapse_type: role.map(str::to_string),
+            ..Default::default()
         };
         CreatureExport {
             input: inputs,
@@ -1367,6 +1388,7 @@ pub mod fixtures {
 
     /// A small creature with a hidden TANH layer and a LOGISTIC output, so
     /// tests cover a non-identity output squash.
+    #[allow(clippy::needless_update)]
     pub fn small_mlp(inputs: usize) -> CreatureExport {
         let mut neurons = Vec::new();
         let mut synapses = Vec::new();
@@ -1377,6 +1399,7 @@ pub mod fixtures {
                 uuid: format!("hidden-{h}"),
                 bias: 0.1 * h as f64,
                 squash: Some("TANH".into()),
+                ..Default::default()
             });
             for i in 0..inputs {
                 synapses.push(SynapseExport {
@@ -1384,6 +1407,7 @@ pub mod fixtures {
                     to_uuid: format!("hidden-{h}"),
                     weight: 0.3 * (h as f64 + 1.0) - 0.1 * i as f64,
                     synapse_type: None,
+                    ..Default::default()
                 });
             }
         }
@@ -1393,6 +1417,7 @@ pub mod fixtures {
             uuid: "output-0".into(),
             bias: 0.05,
             squash: Some("LOGISTIC".into()),
+            ..Default::default()
         });
         for h in 0..3 {
             synapses.push(SynapseExport {
@@ -1400,6 +1425,7 @@ pub mod fixtures {
                 to_uuid: "output-0".into(),
                 weight: 0.5 - 0.2 * h as f64,
                 synapse_type: None,
+                ..Default::default()
             });
         }
         CreatureExport {
@@ -2022,6 +2048,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::needless_update)]
     fn existing_bias_one_constants_are_reused_only_when_shared() {
         let mut inc = identity_creature(2, 1);
         inc.neurons.insert(
@@ -2032,6 +2059,7 @@ mod tests {
                 uuid: "const-1".into(),
                 bias: 1.0,
                 squash: None,
+                ..Default::default()
             },
         );
         inc.neurons.insert(
@@ -2042,6 +2070,7 @@ mod tests {
                 uuid: "const-half".into(),
                 bias: 0.5,
                 squash: None,
+                ..Default::default()
             },
         );
         inc.synapses.push(SynapseExport {
@@ -2049,12 +2078,14 @@ mod tests {
             to_uuid: "output-0".into(),
             weight: 0.1,
             synapse_type: None,
+            ..Default::default()
         });
         inc.synapses.push(SynapseExport {
             from_uuid: "const-half".into(),
             to_uuid: "output-0".into(),
             weight: 0.1,
             synapse_type: None,
+            ..Default::default()
         });
         let patch = Patch::new(0, Node::stump(0, 0.0, -0.2, 0.4), Provenance::default());
         let prefix = format!("forest-{}", patch.id());
@@ -2218,6 +2249,7 @@ mod tests {
     /// Issue #39 — the acceptance-criteria case: a hidden neuron left with no
     /// outward connection never escapes the graft.
     #[test]
+    #[allow(clippy::needless_update)]
     fn hidden_neuron_without_an_outward_connection_never_escapes() {
         let mut inc = identity_creature(2, 1);
         inc.neurons.insert(
@@ -2228,6 +2260,7 @@ mod tests {
                 uuid: "dangling".into(),
                 bias: 0.0,
                 squash: Some("TANH".into()),
+                ..Default::default()
             },
         );
         inc.synapses.push(SynapseExport {
@@ -2235,6 +2268,7 @@ mod tests {
             to_uuid: "dangling".into(),
             weight: 1.0,
             synapse_type: None,
+            ..Default::default()
         });
         let err = graft_patch(
             &inc,
@@ -2337,6 +2371,7 @@ mod tests {
     }
 
     /// A bias-1 constant neuron.
+    #[allow(clippy::needless_update)]
     fn one(uuid: &str) -> NeuronExport {
         NeuronExport {
             id: None,
@@ -2344,6 +2379,7 @@ mod tests {
             uuid: uuid.into(),
             bias: 1.0,
             squash: None,
+            ..Default::default()
         }
     }
 
@@ -2664,6 +2700,7 @@ mod tests {
 
     /// `identity_creature(inputs, 1)` carrying `extra` neurons ahead of the
     /// output, each wired so nothing dangles.
+    #[allow(clippy::needless_update)]
     fn creature_carrying(inputs: usize, extra: &[NeuronExport]) -> CreatureExport {
         let mut c = identity_creature(inputs, 1);
         for (i, n) in extra.iter().enumerate() {
@@ -2673,6 +2710,7 @@ mod tests {
                     to_uuid: n.uuid.clone(),
                     weight: 0.5,
                     synapse_type: None,
+                    ..Default::default()
                 });
             }
             c.synapses.push(SynapseExport {
@@ -2680,6 +2718,7 @@ mod tests {
                 to_uuid: "output-0".into(),
                 weight: 0.01,
                 synapse_type: None,
+                ..Default::default()
             });
             c.neurons.insert(i, n.clone());
         }
@@ -2688,6 +2727,7 @@ mod tests {
     }
 
     /// A constant neuron.
+    #[allow(clippy::needless_update)]
     fn constant(uuid: &str, bias: f64) -> NeuronExport {
         NeuronExport {
             id: None,
@@ -2695,6 +2735,7 @@ mod tests {
             uuid: uuid.into(),
             bias,
             squash: None,
+            ..Default::default()
         }
     }
 
@@ -2778,6 +2819,7 @@ mod tests {
     /// constants. A name in use is not a reason to refuse the graft; the
     /// emitter has to pick names that are free.
     #[test]
+    #[allow(clippy::needless_update)]
     fn the_shared_constant_names_being_taken_never_blocks_a_graft() {
         let cases: Vec<(&str, Vec<NeuronExport>)> = vec![
             (
@@ -2812,6 +2854,7 @@ mod tests {
                     uuid: "forest-one-c".into(),
                     bias: 0.0,
                     squash: Some("TANH".into()),
+                    ..Default::default()
                 }],
             ),
         ];
@@ -2846,6 +2889,7 @@ mod tests {
     /// was about) is grafted onto the next free names, never refused and never
     /// repurposing what is there.
     #[test]
+    #[allow(clippy::needless_update)]
     fn the_per_patch_constant_names_being_taken_never_blocks_a_graft() {
         // Nonzero threshold: every role reads its constant, so this test
         // keeps proving names-being-taken never blocks a three-constant
@@ -2873,6 +2917,7 @@ mod tests {
                     uuid: format!("{prefix}-one-p"),
                     bias: 0.0,
                     squash: Some("TANH".into()),
+                    ..Default::default()
                 }],
             ),
         ];
