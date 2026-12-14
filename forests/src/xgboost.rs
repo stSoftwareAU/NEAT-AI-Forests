@@ -10,12 +10,19 @@
 //! ## Semantics mapping
 //!
 //! XGBoost routes `x < split_condition` to `yes`, `x >= split_condition` to
-//! `no`, and `NaN` to `missing`. The `IF` kernel routes `x > t` right. With
-//! `t = prev_f32(split_condition)` we have `x > t ⇔ x >= split_condition` for
-//! finite `f32` `x`, so `yes → left`, `no → right` **exactly**. `NaN` always
-//! goes left in a creature, so a node whose `missing` child is not its `yes`
-//! child is rejected (with the reason recorded) unless the caller accepts the
-//! documented divergence.
+//! `no`, and `NaN` to `missing`. The `IF` kernel routes `x > t` right.
+//!
+//! Every condition Forests creates is quantised (Issue #177), so the import is
+//! regenerated on the run's grid rather than copied: `export-matrix` writes
+//! each observation moved up to the grid point closing its cell
+//! ([`crate::quantise::ceil_to_grid`]), XGBoost is trained on those values,
+//! and each imported threshold is `t = grid_below(split_condition)`, the
+//! largest grid point strictly below it. For a raw `x`, `x > t` exactly when
+//! its grid value is `>= split_condition`, so the grafted tree partitions the
+//! corpus exactly as XGBoost partitioned the exported matrix: `yes → left`,
+//! `no → right`. `NaN` always goes left in a creature, so a node whose
+//! `missing` child is not its `yes` child is rejected (with the reason
+//! recorded) unless the caller accepts the documented divergence.
 
 use std::io::Write;
 use std::path::Path;
@@ -26,18 +33,6 @@ use serde::Deserialize;
 use crate::corpus::for_each_chunk;
 use crate::patch::{Condition, Node, Patch, Provenance};
 use crate::residuals::ResidualCache;
-
-/// Largest `f32` strictly below `x` (for finite `x`).
-pub fn prev_f32(x: f32) -> f32 {
-    if x.is_nan() || x == f32::NEG_INFINITY {
-        return x;
-    }
-    if x == 0.0 {
-        return -f32::from_bits(1);
-    }
-    let bits = x.to_bits();
-    f32::from_bits(if x > 0.0 { bits - 1 } else { bits + 1 })
-}
 
 /// One node of an XGBoost JSON dump (`booster.get_dump(dump_format="json")`).
 #[derive(Debug, Clone, Deserialize)]
@@ -84,6 +79,7 @@ fn convert_node(
     node: &DumpNode,
     allow_missing_divergence: bool,
     input: usize,
+    factor: f64,
 ) -> Result<Node, String> {
     if let Some(v) = node.leaf {
         return Ok(Node::leaf(v as f32));
@@ -113,9 +109,14 @@ fn convert_node(
     let left = child(node, yes).ok_or("missing yes child")?;
     let right = child(node, no).ok_or("missing no child")?;
     Ok(Node::Split {
-        condition: Condition::axis(feature, prev_f32(t)),
-        left: Box::new(convert_node(left, allow_missing_divergence, input)?),
-        right: Box::new(convert_node(right, allow_missing_divergence, input)?),
+        condition: Condition::axis(feature, crate::quantise::grid_below(t, factor)),
+        left: Box::new(convert_node(left, allow_missing_divergence, input, factor)?),
+        right: Box::new(convert_node(
+            right,
+            allow_missing_divergence,
+            input,
+            factor,
+        )?),
     })
 }
 
@@ -127,11 +128,12 @@ pub fn convert_dump(
     incumbent_checksum: &str,
     allow_missing_divergence: bool,
     notes: Vec<String>,
+    quantise: &crate::quantise::QuantiseProvenance,
 ) -> (Vec<Patch>, Vec<Rejected>) {
     let mut patches = Vec::new();
     let mut rejected = Vec::new();
     for (i, tree) in dump.iter().enumerate() {
-        match convert_node(tree, allow_missing_divergence, input) {
+        match convert_node(tree, allow_missing_divergence, input, quantise.factor) {
             Ok(root) if matches!(root, Node::Split { .. }) => {
                 let mut n = notes.clone();
                 n.push(format!("xgboost-tree={i}"));
@@ -149,6 +151,7 @@ pub fn convert_dump(
                         search_records: 0,
                         incumbent_checksum: incumbent_checksum.to_string(),
                         seed: None,
+                        quantise: Some(quantise.clone()),
                         notes: n,
                     },
                 ));
@@ -178,6 +181,7 @@ pub fn export_matrix(
     output: usize,
     max_records: u64,
     out: &Path,
+    factor: f64,
 ) -> Result<u64, String> {
     let outputs = residuals.meta.output_count;
     let config = TrainingDataConfig::new(input, outputs);
@@ -208,7 +212,7 @@ pub fn export_matrix(
                 if i > 0 {
                     line.push(',');
                 }
-                line.push_str(&format!("{v}"));
+                line.push_str(&format!("{}", crate::quantise::ceil_to_grid(*v, factor)));
             }
             line.push_str(&format!(
                 ",{},{}",
@@ -229,6 +233,8 @@ pub fn export_matrix(
         "stride": stride,
         "output": output,
         "outputSquash": residuals.meta.output_squashes.get(output),
+        "quantiseFactor": factor,
+        "quantiseScheme": crate::quantise::SCHEME,
         "target": "correction (pre-squash residual; train XGBoost on this column with base_score=0)",
         "createdAtUnix": crate::incumbent::now_unix(),
     });
@@ -252,34 +258,41 @@ mod tests {
         {"nodeid":1,"leaf":1.0},{"nodeid":2,"leaf":-1.0}]}
     ]"#;
 
-    #[test]
-    fn prev_f32_makes_ge_exact() {
-        for t in [0.5f32, -1.25, 0.0, 1e-30, 123456.0] {
-            let p = prev_f32(t);
-            assert!(p < t);
-            assert!(t > p); // t itself goes right
-            let below = prev_f32(p);
-            assert!(below <= p); // anything below stays left
+    fn grid(factor: f64) -> crate::quantise::QuantiseProvenance {
+        crate::quantise::QuantisePolicy {
+            factor,
+            source: crate::quantise::FactorSource::Set,
         }
+        .provenance(0, "corpus")
     }
 
     #[test]
     fn dump_converts_with_exact_routing_and_rejects_divergent_missing() {
         let dump = parse_dump(DUMP).unwrap();
-        let (patches, rejected) = convert_dump(&dump, 3, 0, "abc", false, vec![]);
+        let q = grid(0.05);
+        let (patches, rejected) = convert_dump(&dump, 3, 0, "abc", false, vec![], &q);
         assert_eq!(patches.len(), 1);
         assert_eq!(rejected.len(), 2);
         assert!(rejected[0].reason.contains("single leaf"));
         assert!(rejected[1].reason.contains("missing"));
         let p = &patches[0];
         assert_eq!(p.provenance.strategy, "xgboost-import");
+        assert_eq!(p.provenance.quantise.as_ref(), Some(&q));
+        assert!(
+            crate::quantise::check_patch(p).is_ok(),
+            "every threshold on the grid"
+        );
+        // On the exported (grid) values XGBoost's routing is reproduced exactly.
         // x2 = 0.5 → xgboost "no" (>=) → right → 0.03
         assert_eq!(p.evaluate(&[0.0, 0.0, 0.5]), 0.03);
-        assert_eq!(p.evaluate(&[0.0, 0.0, 0.49]), -0.02); // yes → f0 < -1.25? no → -0.02
-        assert_eq!(p.evaluate(&[-2.0, 0.0, 0.49]), 0.01); // yes → yes
-        assert_eq!(p.evaluate(&[-1.25, 0.0, 0.49]), -0.02); // x0 == split → xgboost "no"
-        assert_eq!(p.evaluate(&[f32::NAN, 0.0, 0.49]), 0.01); // missing → yes
-        let (allowed, rej) = convert_dump(&dump, 3, 0, "abc", true, vec![]);
+        assert_eq!(p.evaluate(&[0.0, 0.0, 0.45]), -0.02); // yes → f0 < -1.25? no → -0.02
+        assert_eq!(p.evaluate(&[-2.0, 0.0, 0.45]), 0.01); // yes → yes
+        assert_eq!(p.evaluate(&[-1.25, 0.0, 0.45]), -0.02); // x0 == split → xgboost "no"
+        assert_eq!(p.evaluate(&[-1.3, 0.0, 0.45]), 0.01);
+        assert_eq!(p.evaluate(&[f32::NAN, 0.0, 0.45]), 0.01); // missing → yes
+        // A raw value routes as its exported grid value does: 0.46 exports as 0.5.
+        assert_eq!(p.evaluate(&[0.0, 0.0, 0.46]), 0.03);
+        let (allowed, rej) = convert_dump(&dump, 3, 0, "abc", true, vec![], &q);
         assert_eq!(allowed.len(), 2);
         assert_eq!(rej.len(), 1);
         assert!(
@@ -289,7 +302,31 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("missing-divergence"))
         );
-        let (_, rej) = convert_dump(&dump, 1, 0, "abc", true, vec![]);
+        let (_, rej) = convert_dump(&dump, 1, 0, "abc", true, vec![], &q);
         assert!(rej.iter().any(|r| r.reason.contains("input width")));
+    }
+
+    #[test]
+    fn a_raw_value_routes_as_its_exported_grid_value_for_every_factor() {
+        for &factor in &crate::quantise::FACTORS {
+            for &split in &[-0.7f64, -0.05, 0.0, 0.025, 0.3, 0.95] {
+                let dump = parse_dump(&format!(
+                    r#"[{{"nodeid":0,"split":"f0","split_condition":{split},"yes":1,"no":2,"missing":1,"children":[{{"nodeid":1,"leaf":-1.0}},{{"nodeid":2,"leaf":1.0}}]}}]"#
+                ))
+                .unwrap();
+                let (p, _) = convert_dump(&dump, 1, 0, "abc", false, vec![], &grid(factor));
+                let mut x = -1.2f32;
+                while x < 1.2 {
+                    let exported = crate::quantise::ceil_to_grid(x, factor);
+                    let xgb = if exported < split as f32 { -1.0 } else { 1.0 };
+                    assert_eq!(
+                        p[0].evaluate(&[x]),
+                        xgb,
+                        "x={x} factor={factor} split={split}"
+                    );
+                    x += 0.0031;
+                }
+            }
+        }
     }
 }

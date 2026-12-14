@@ -56,6 +56,7 @@ flowchart LR
 | `patch` | portable `Leaf` / `Split(Condition{terms, threshold})` tree, `f32` evaluator mirroring the `IF` kernel, provenance, content id | — |
 | `graft` | patch → canonical `neat_core::IfNodeSpec` per node, the whole batch built by `neat_core::graft_if_nodes` (plus `graft_relay_node` for an `IF` output) onto a clone in canonical order; NEAT-AI-core compile, structural validation and `creature_validate` | NEAT-AI-core |
 | `candidates` | analytical optimum, one-sided variants, magnitude scales, threshold jitter, random stumps; dedup + cap + graft | — |
+| `quantise` | the run's quantisation factor (drawn or set), the zero-anchored grid, hyperplane quantisation, the stamp-and-check gate before grafting, `forests-quantise-factor` tags (#177) | — |
 | `promote` | legacy screen → full scoring, or exact cohort ranking → ordinary winner/parent full verification; strict threshold and same-call baseline drift veto; diagnostic screen comparisons | **scorer** |
 | `run` | the loop, outputs, journal, promotion of winners, residual recomputation | — |
 | `enhancements` | `--enhancements` only: each accepted patch filed as a v1 Rebase enhancement, stamped with the opening creature's checksum, score, corpus and widths; the bundle written beside `best.json` | NEAT-AI-Rebase |

@@ -44,6 +44,10 @@ pub fn export_matrix(
         cfg.analysis_threads,
     )
     .map_err(|e| e.to_string())?;
+    // Issue #177: the export is on the run's grid, so the trees XGBoost
+    // learns from it import as quantised conditions. The same seed (or
+    // `--quantise-factor`) must be given to `import-xgboost`.
+    let quantise = crate::quantise::resolve(cfg.quantise_factor, cfg.seed.unwrap_or(0))?;
     let n = export_csv(
         &cfg.training_data,
         &residuals,
@@ -51,11 +55,14 @@ pub fn export_matrix(
         output,
         max_records,
         out,
+        quantise.factor,
     )?;
     log::ok(&format!(
-        "exported {n} records × {} features to {}",
+        "exported {n} records × {} features to {} (quantise factor {}, {})",
         incumbent.creature.input,
-        out.display()
+        out.display(),
+        crate::quantise::canonical(quantise.factor),
+        quantise.source.label()
     ));
     Ok(())
 }
@@ -81,6 +88,14 @@ pub fn import_xgboost(
     let text =
         std::fs::read_to_string(dump_path).map_err(|e| format!("{}: {e}", dump_path.display()))?;
     let dump = parse_dump(&text)?;
+    let seed = cfg.seed.unwrap_or(0);
+    let quantise =
+        crate::quantise::resolve(cfg.quantise_factor, seed)?.provenance(seed, &corpus.identity);
+    log::info(&format!(
+        "quantising imported conditions to factor {} ({}, Issue #177)",
+        crate::quantise::canonical(quantise.factor),
+        quantise.source.label()
+    ));
     let (patches, rejected) = convert_dump(
         &dump,
         incumbent.creature.input,
@@ -88,6 +103,7 @@ pub fn import_xgboost(
         &incumbent.checksum,
         allow_missing_divergence,
         vec![format!("dump={}", dump_path.display())],
+        &quantise,
     );
     for r in &rejected {
         log::warn(&format!("xgboost tree {} rejected: {}", r.tree, r.reason));
@@ -234,8 +250,24 @@ pub fn import_xgboost(
     record.accepted = outcome.winner.is_some();
     if let Some((id, delta)) = &outcome.winner {
         let winner = candidates.iter().find(|c| &c.id == id).unwrap();
-        let text =
-            neat_core::creature_to_json_pretty(&winner.creature).map_err(|e| e.to_string())?;
+        // Issue #177: the creature and each condition neuron the tree added
+        // carry the factor it was quantised under.
+        let mut meta = crate::meta::CreatureMeta::from_json(&incumbent.text);
+        meta.upsert(crate::quantise::QUANTISE_TAG, quantise.run_tag());
+        for (p, uuids) in winner.patches().zip(&winner.added_uuids) {
+            for n in &winner.creature.neurons {
+                if n.squash.as_deref() == Some("IF") && uuids.contains(&n.uuid) {
+                    meta.tag_neuron(
+                        &n.uuid,
+                        vec![crate::meta::Tag::new(
+                            crate::quantise::QUANTISE_TAG,
+                            quantise.neuron_tag(&p.id()),
+                        )],
+                    );
+                }
+            }
+        }
+        let text = meta.serialize_with(&winner.creature, true)?;
         let best = cfg.output_dir.join("best.json");
         std::fs::write(&best, text).map_err(|e| e.to_string())?;
         record.new_incumbent_checksum = Some(crate::incumbent::sha256_hex(
@@ -324,6 +356,23 @@ mod tests {
         let best = crate::incumbent::load_incumbent(&cfg.output_dir.join("best.json")).unwrap();
         let original = crate::incumbent::load_incumbent(&cfg.creature).unwrap();
         assert!(best.creature.neurons.len() > original.creature.neurons.len());
+        // Issue #177: the imported condition is on the run's grid and tagged.
+        let q = winner.patch.provenance.quantise.clone().unwrap();
+        assert_eq!(q.factor, crate::quantise::resolve(None, 1).unwrap().factor);
+        crate::quantise::check_patch(&winner.patch).unwrap();
+        let meta = crate::meta::CreatureMeta::from_json(&best.text);
+        assert!(
+            meta.tags
+                .iter()
+                .any(|t| t.name == crate::quantise::QUANTISE_TAG && t.value == q.run_tag())
+        );
+        assert!(
+            meta.neuron_tags
+                .values()
+                .flatten()
+                .any(|t| t.name == crate::quantise::QUANTISE_TAG
+                    && t.value == q.neuron_tag(&winner.patch.id()))
+        );
     }
 
     #[test]

@@ -125,4 +125,13 @@
 # 0.30.1 -> 0.31.1: core #830 removes the HYPOT and HYPOTv2 squash names.
 # Forests delegates squash parsing to core and emits neither name.
 # Rebase v0.1.19 uses the same core release.
-0.31.1
+#
+# 0.31.1 -> 0.37.4 (PR #178): the automatic release-pin move took
+# `forests/Cargo.toml` and `Cargo.lock` to neat-core v0.37.4 (with Rebase
+# v0.1.25, which carries the same core, so the pin hold has nothing to hold),
+# which trips this gate on the 0.32-0.37 minors. Forests builds and passes its
+# tests against that release unchanged, so no source change is needed.
+# Verified against the pinned v0.37.4 with
+# `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+# and `cargo test --workspace --all-features --locked`, which both pass.
+0.37.4

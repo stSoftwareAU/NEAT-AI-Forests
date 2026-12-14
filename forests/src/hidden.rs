@@ -237,11 +237,19 @@ pub fn append_hidden_columns(
             Ok(())
         },
     )?;
+    // On a quantised view (Issue #177) the activations take the same grid as
+    // the inputs, on the same absolute scale — one unit of activation — so a
+    // hidden split's threshold is a grid point whatever range the neuron has.
+    let grid = bins.meta.grid.as_ref().map(|g| g.factor);
     let mut ranked: Vec<(f64, usize, Vec<f32>)> = eligible
         .iter()
         .enumerate()
         .filter_map(|(k, _)| {
             let edges = quantile_edges(&mut sample[k].clone(), requested_bins);
+            let edges = match grid {
+                Some(factor) => crate::quantise::grid_edges(&edges, factor),
+                None => edges,
+            };
             (!edges.is_empty()).then(|| {
                 (
                     explained(&edges, &sample[k], &sample_residual, &sample_weight),

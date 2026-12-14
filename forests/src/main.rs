@@ -53,6 +53,9 @@ struct Cli {
     /// RNG seed (drawn from OS entropy when absent; printed for replay).
     #[arg(long)]
     seed: Option<u64>,
+    /// Quantise every new IF condition to this factor, in (0, 1] (Issue #177). Unset: one of 0.01, 0.025, 0.05, 0.1 drawn per run from the seed; there is no unquantised setting.
+    #[arg(long)]
+    quantise_factor: Option<f64>,
     /// Strict minimum authoritative score improvement.
     #[arg(long, default_value_t = neat_ai_forests::config::DEFAULT_MIN_IMPROVEMENT)]
     min_improvement: f64,
@@ -427,6 +430,7 @@ fn main() -> ExitCode {
         timeout: Duration::from_secs(cli.timeout_seconds),
         max_iterations: cli.max_iterations,
         seed: cli.seed,
+        quantise_factor: cli.quantise_factor,
         min_improvement: cli.min_improvement,
         bins: cli.bins,
         bin_sample_records: cli.bin_sample_records,

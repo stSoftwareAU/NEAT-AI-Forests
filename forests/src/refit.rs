@@ -406,6 +406,7 @@ pub fn refit_candidates(
                             search_records: problem.rows() as u64,
                             incumbent_checksum: checksum.to_string(),
                             seed: None,
+                            quantise: None,
                             notes: vec![
                                 format!("ridge={ridge}"),
                                 format!("step={step}"),

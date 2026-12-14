@@ -96,6 +96,7 @@ impl Learning {
                         search_records: p.provenance.search_records,
                         incumbent_checksum: incumbent.to_string(),
                         seed: p.provenance.seed,
+                        quantise: p.provenance.quantise.clone(),
                         notes,
                     },
                     // A line filed by a build that under-labelled the

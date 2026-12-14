@@ -386,6 +386,12 @@ pub enum JournalLine {
         /// (Issue #155). `None` in journals from older builds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_dir_resolved: Option<String>,
+        /// The run's quantisation factor, how it was decided, the seed and
+        /// the training data (Issue #177). Written on every run, accepting or
+        /// not, so acceptance rates per factor have a denominator. `None` in
+        /// journals from older builds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantise: Option<crate::quantise::QuantiseProvenance>,
     },
     /// Authoritative baseline (also written after each acceptance).
     Baseline(AuthoritativeBaseline),
@@ -468,6 +474,13 @@ mod tests {
                 residual_cache_present: false,
             }),
             cache_dir_resolved: Some("/tmp/cache".into()),
+            quantise: Some(
+                crate::quantise::QuantisePolicy {
+                    factor: 0.025,
+                    source: crate::quantise::FactorSource::Drawn,
+                }
+                .provenance(2, "def"),
+            ),
         };
         append_journal_line(&p, &header).unwrap();
         let summary = JournalLine::Summary(SummaryRecord {
@@ -505,6 +518,7 @@ mod tests {
             cache_state,
             cache_dir_resolved,
             seed,
+            quantise,
             ..
         } = &lines[0]
         else {
@@ -513,6 +527,7 @@ mod tests {
         assert_eq!(*seed, 2);
         assert_eq!(*cache_state, None);
         assert_eq!(*cache_dir_resolved, None);
+        assert_eq!(*quantise, None, "Issue #177: older headers carry no factor");
     }
 
     /// Issue #39 — a rejected candidate stays visible in the journal, reason

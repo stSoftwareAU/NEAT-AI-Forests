@@ -508,6 +508,7 @@ mod tests {
                 sample_records: 2000,
                 sample_stride: 1,
                 created_at_unix: 0,
+                grid: None,
             },
             edges,
         };

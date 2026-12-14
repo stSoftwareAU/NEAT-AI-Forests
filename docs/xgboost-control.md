@@ -33,7 +33,7 @@ publish a winner. Older scorers retain legacy screening and promotion.
 
 ## Conversion rules
 
-- `x < split_condition → yes` becomes `x > prev_f32(split_condition) → right`, which is exactly `x >= split_condition`; `yes → left`, `no → right` with no boundary divergence.
+- Every imported condition is quantised (Issue #177, see `docs/strategies.md`). `export-matrix` writes each feature value moved up to the grid point that closes its cell, and the import turns `x < split_condition → yes` into `x > t → right` with `t` the largest grid point below `split_condition`. A raw `x` then goes right exactly when its exported value is `>= split_condition`, so `yes → left`, `no → right` with no boundary divergence. Give both subcommands the same `--seed` (or the same `--quantise-factor`) so they use the same grid; the matrix's `.meta.json` records `quantiseFactor`.
 - Leaf values are used as emitted (already scaled by `eta`).
 - A node whose `missing` child is not its `yes` child is rejected with the reason recorded (the `IF` kernel routes `NaN` left); `--allow-missing-divergence` accepts it and notes the divergence in provenance.
 - Features must be named `fN` (the export header), and `N` must be below the creature's input width.

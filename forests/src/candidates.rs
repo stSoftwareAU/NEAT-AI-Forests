@@ -231,6 +231,7 @@ pub fn expand_discoveries(
         search_records: cfg.search_records,
         incumbent_checksum: incumbent_checksum.to_string(),
         seed: Some(seed),
+        quantise: None,
         notes: d
             .notes
             .iter()
@@ -390,6 +391,7 @@ pub fn random_stumps(
                 search_records: cfg.search_records,
                 incumbent_checksum: incumbent_checksum.to_string(),
                 seed: Some(seed),
+                quantise: None,
                 notes: vec![format!("kind={kind:?} bin={b}")],
             },
         ));
@@ -529,6 +531,7 @@ mod tests {
                 sample_records: 10,
                 sample_stride: 1,
                 created_at_unix: 0,
+                grid: None,
             },
             edges,
         }

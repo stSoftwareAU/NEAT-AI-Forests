@@ -5,6 +5,19 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Every new condition is quantised to a per-run factor (Issue #177).** One
+  factor per run, drawn from `0.01`, `0.025`, `0.05` and `0.1` by the seed or
+  set with `--quantise-factor`, sets a zero-anchored grid that the bin edges,
+  hidden-neuron columns, oblique hyperplanes and XGBoost imports are put on
+  before split search and leaf fitting; a patch with an off-grid condition is
+  discarded before grafting. Condition neurons and the published creature are
+  tagged `forests-quantise-factor`, the journal's run header records the
+  factor even when nothing is accepted, replays keep their own, and
+  `scripts/report-experiments.sh` groups runs and accepted patches by factor.
+  The policy is NEAT-AI#4272 principle 14.
+
 ### Changed
 
 - **Grafts no longer emit redundant zero-weight synapses (Issue #160).** A

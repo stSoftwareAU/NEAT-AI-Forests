@@ -14,6 +14,11 @@
 # comparison. A verdict needs many runs: the champion and the corpus move
 # between them.
 #
+# Then, for journals whose run header records a quantisation factor
+# (Issue #177), a per-factor table: the runs drawn at each factor, their
+# acceptances and gain, and the accepted patches whose conditions were made
+# at that factor (each patch's own, so a replay counts at its origin's).
+#
 # FORESTS_BIN overrides the binary (tests point it at a stub).
 set -euo pipefail
 
@@ -61,9 +66,11 @@ FAMILY = {
 }
 
 runs = []
+reports = []
 for path in sys.argv[1:]:
     with open(path, encoding="utf-8") as fh:
         r = json.load(fh)
+    reports.append(r)
     arms = {}
     for item in filter(None, (r.get("arms") or "").split(",")):
         name, _, rest = item.partition("=")
@@ -71,9 +78,6 @@ for path in sys.argv[1:]:
         arms[name] = (int(value), source)
     if arms:
         runs.append((r, arms))
-
-if not runs:
-    sys.exit(0)
 
 def cell(rs):
     n = len(rs)
@@ -84,6 +88,26 @@ def cell(rs):
     per_hour = "%.3e" % (gain / hours) if hours > 0 else "n/a"
     per_call = "%.3e" % (gain / calls) if calls > 0 else "n/a"
     return n, acc, per_hour, per_call
+
+quantised = [r for r in reports if r.get("quantise")]
+if quantised:
+    print()
+    print("per-factor (drawn runs; patches by their own factor, Issue #177)")
+    print("%-8s %6s %8s %14s %14s %8s" % (
+        "factor", "runs", "accepts", "Δ/wall-hour", "Δ/full-call", "patches"))
+    factors = sorted({r["quantise"]["factor"] for r in quantised}
+                     | {g["quantiseFactor"] for r in reports for g in r.get("accepted", [])
+                        if g.get("quantiseFactor") is not None})
+    for f in factors:
+        rs = [r for r in quantised
+              if r["quantise"]["factor"] == f and r["quantise"]["source"] == "drawn"]
+        n, acc, per_hour, per_call = cell(rs)
+        patches = sum(1 for r in reports for g in r.get("accepted", [])
+                      if g.get("quantiseFactor") == f)
+        print("%-8g %6d %8d %14s %14s %8d" % (f, n, acc, per_hour, per_call, patches))
+
+if not runs:
+    sys.exit(0)
 
 print()
 print("per-arm (drawn runs only, Issue #147)")

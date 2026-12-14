@@ -157,6 +157,7 @@ fn write_best(
     acceptances: u64,
     iterations: u64,
     arms: &str,
+    quantise: &str,
 ) -> Result<(), String> {
     let mut meta = state.meta.clone();
     // Only a creature this run changed reaches here (acceptance only), so the
@@ -164,6 +165,10 @@ fn write_best(
     // that accepts nothing leaves `best.json` as the source text, inherited
     // `forests-arms` included.
     meta.upsert(crate::arms::ARMS_TAG, arms.to_string());
+    // The last run's factor (Issue #177), on the same terms as the arms tag.
+    // Per-condition provenance lives on each condition neuron and is never
+    // rewritten here.
+    meta.upsert(crate::quantise::QUANTISE_TAG, quantise.to_string());
     meta.upsert("score", format!("{}", state.baseline.score));
     meta.upsert("error", format!("{}", state.baseline.error));
     meta.upsert("forests", forests_tag(opening, state.baseline.score));
@@ -383,6 +388,25 @@ pub fn run_forests(
     {
         log::info(&format!("arms: {arms_tag}"));
     }
+    // Quantisation (Issue #177): one factor for the whole run, drawn from the
+    // seed on its own stream unless `--quantise-factor` gives it. Every run
+    // quantises: random arms and `--enhancements` do not change that.
+    let quantise = crate::quantise::resolve(cfg.quantise_factor, seed)?;
+    let run_quantise = quantise.provenance(seed, &corpus.identity);
+    log::info(&format!(
+        "quantise: every new condition on the {} grid ({}{})",
+        crate::quantise::canonical(quantise.factor),
+        run_quantise.run_tag(),
+        if quantise.source == crate::quantise::FactorSource::Drawn {
+            format!(
+                "; replay with --seed {seed} or --quantise-factor {}",
+                crate::quantise::canonical(quantise.factor)
+            )
+        } else {
+            String::new()
+        }
+    ));
+    let quantise_tag = run_quantise.run_tag();
     let mut rng = StdRng::seed_from_u64(seed);
 
     let cache_dir = cfg.cache_dir();
@@ -411,7 +435,7 @@ pub fn run_forests(
         memory_budget_bytes: cfg.bin_memory_budget_bytes,
         chunk_records: cfg.chunk_records,
     };
-    let bins: BinCache = ensure_bin_cache(
+    let quantile_bins: BinCache = ensure_bin_cache(
         &cfg.training_data,
         &cache_dir,
         &creature_cfg,
@@ -419,6 +443,12 @@ pub fn run_forests(
         &bin_opts,
     )
     .map_err(|e| e.to_string())?;
+    // The search only ever sees the grid (Issue #177): rows are binned, splits
+    // searched and leaves fitted on edges that are grid points, so the split a
+    // candidate carries is the split it was scored on.
+    let bins: BinCache = quantile_bins
+        .quantised(quantise.factor)
+        .map_err(|e| e.to_string())?;
 
     // `ensure_bin_cache` has created the directory, so this resolves to the
     // real location whatever relative path or symlink named it. Recorded here
@@ -440,6 +470,7 @@ pub fn run_forests(
             arms: arms_tag.clone(),
             cache_state: Some(cache_state),
             cache_dir_resolved: Some(cache_dir_resolved),
+            quantise: Some(run_quantise.clone()),
         },
     )?;
 
@@ -689,6 +720,7 @@ pub fn run_forests(
                     random_combos: cfg.oblique_candidates * 4,
                     jitter_rounds: 2,
                     max_terms: 3,
+                    factor: quantise.factor,
                 };
                 for o in search_oblique(&raw, &scales, &ob, Some(0), &mut rng) {
                     discoveries.push(Discovery::from_oblique(&o));
@@ -951,6 +983,7 @@ pub fn run_forests(
                         search_records: boosted.records(),
                         incumbent_checksum: state.incumbent.checksum.clone(),
                         seed: Some(iteration_seed),
+                        quantise: None,
                         notes: vec![format!("boost-round={round}")],
                     },
                 );
@@ -1006,6 +1039,14 @@ pub fn run_forests(
             strategies.push("combo".into());
         }
         let generated = (patches.len() + combo_groups.len()) as u64;
+        // Issue #177: what this run made carries its factor; a replay keeps
+        // the factor of the run that made it. Nothing reaches a graft with a
+        // condition off its declared grid.
+        let quantise_rejected =
+            crate::quantise::stamp_and_gate(&mut patches, &mut combo_groups, &run_quantise);
+        for (id, why) in &quantise_rejected {
+            log::warn(&format!("discarded {id}: {why}"));
+        }
         let (mut candidates, mut discarded): (Vec<Candidate>, Vec<(String, String)>) =
             crate::candidates::generate_combos(
                 &state.incumbent,
@@ -1019,6 +1060,7 @@ pub fn run_forests(
             max_candidates: room,
             ..cand_cfg.clone()
         };
+        discarded.extend(quantise_rejected);
         let (singles, single_discarded) =
             generate_candidates(&state.incumbent, patches, &single_cfg);
         // Singles first (rank order), then combinations.
@@ -1435,7 +1477,28 @@ pub fn run_forests(
                         ),
                         _ => describe_tree(&p.root),
                     };
+                    // Issue #177: each condition neuron the patch added says
+                    // which factor it was made under — the patch's own, so a
+                    // replayed condition keeps its origin.
+                    let condition_neurons: std::collections::HashSet<&str> = winner
+                        .creature
+                        .neurons
+                        .iter()
+                        .filter(|n| n.squash.as_deref() == Some("IF"))
+                        .map(|n| n.uuid.as_str())
+                        .collect();
                     for uuid in uuids {
+                        if let Some(q) = &p.provenance.quantise
+                            && condition_neurons.contains(uuid.as_str())
+                        {
+                            state.meta.tag_neuron(
+                                uuid,
+                                vec![Tag::new(
+                                    crate::quantise::QUANTISE_TAG,
+                                    q.neuron_tag(&p.id()),
+                                )],
+                            );
+                        }
                         state.meta.tag_neuron(
                             uuid,
                             vec![
@@ -1484,6 +1547,7 @@ pub fn run_forests(
                     acceptances,
                     iterations,
                     &arms_tag,
+                    &quantise_tag,
                 )?;
                 write_best(
                     &best_path,
@@ -1492,6 +1556,7 @@ pub fn run_forests(
                     acceptances,
                     iterations,
                     &arms_tag,
+                    &quantise_tag,
                 )?;
                 // Incumbent changed: residual caches keyed by checksum are now stale by construction.
                 state.residuals = ensure_residual_cache(
@@ -3531,6 +3596,82 @@ pub(crate) mod tests {
         let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
         assert_eq!(r.acceptances, 0);
         assert_eq!(std::fs::read_to_string(&r.best_path).unwrap(), source);
+    }
+
+    /// Issue #177 — the seed draws the factor; the header records it whether
+    /// or not anything is accepted; the published creature and each condition
+    /// neuron an accepted patch added carry it; every accepted condition is on
+    /// the grid.
+    #[test]
+    fn every_run_records_its_quantise_factor_and_accepted_conditions_carry_it() {
+        use crate::quantise::{FactorSource, QUANTISE_TAG};
+        let header = |path: &Path| {
+            let JournalLine::RunHeader { seed, quantise, .. } = &read_journal(path).unwrap()[0]
+            else {
+                panic!("first line is the header")
+            };
+            (*seed, quantise.clone().expect("header records the factor"))
+        };
+        let (tmp, mut cfg) = fixture();
+        cfg.max_iterations = Some(1);
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert!(r.acceptances >= 1, "the fixture must accept a graft");
+        let (seed, q) = header(&r.journal_path);
+        let drawn = crate::quantise::resolve(None, seed).unwrap();
+        assert_eq!((q.factor, q.source), (drawn.factor, FactorSource::Drawn));
+        assert!(crate::quantise::FACTORS.contains(&q.factor));
+
+        let published = std::fs::read_to_string(&r.best_path).unwrap();
+        let meta = CreatureMeta::from_json(&published);
+        let run_tag = meta
+            .tags
+            .iter()
+            .find(|t| t.name == QUANTISE_TAG)
+            .map(|t| t.value.clone())
+            .expect("the published creature carries the run's factor");
+        assert_eq!(run_tag, q.run_tag());
+        let creature = neat_core::parse_creature_json(&published).unwrap();
+        let mut conditions = 0;
+        for n in creature
+            .neurons
+            .iter()
+            .filter(|n| n.squash.as_deref() == Some("IF"))
+        {
+            let Some(tags) = meta.neuron_tags.get(&n.uuid) else {
+                continue;
+            };
+            let patch = tags.iter().find(|t| t.name == "forests-patch").unwrap();
+            let tag = tags.iter().find(|t| t.name == QUANTISE_TAG).unwrap();
+            assert_eq!(tag.value, q.neuron_tag(&patch.value));
+            conditions += 1;
+        }
+        assert!(conditions >= 1, "an accepted condition neuron is tagged");
+        for line in read_journal(&r.journal_path).unwrap() {
+            if let JournalLine::Experiment(e) = line {
+                for c in e
+                    .candidates
+                    .iter()
+                    .filter(|c| Some(&c.id) == e.winner.as_ref())
+                {
+                    crate::quantise::check_patch(&c.patch).unwrap();
+                    assert_eq!(c.patch.provenance.quantise.as_ref(), Some(&q));
+                }
+            }
+        }
+
+        // Nothing accepted: the factor is still journalled.
+        cfg.min_improvement = 1e9;
+        cfg.output_dir = tmp.path().join("out-none");
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(r.acceptances, 0);
+        assert_eq!(header(&r.journal_path).1, q, "same seed, same factor");
+
+        // An explicit factor is used as given and reported as set.
+        cfg.quantise_factor = Some(0.1);
+        cfg.output_dir = tmp.path().join("out-set");
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        let (_, q) = header(&r.journal_path);
+        assert_eq!((q.factor, q.source), (0.1, FactorSource::Set));
     }
 
     #[test]
