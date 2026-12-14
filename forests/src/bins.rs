@@ -88,6 +88,24 @@ pub struct BinMeta {
     pub sample_stride: u64,
     /// Unix seconds.
     pub created_at_unix: u64,
+    /// Set on the in-memory view whose edges are moved onto a quantisation
+    /// grid ([`BinCache::quantised`], Issue #177): the scheme and the factor.
+    /// The persisted cache is always the factor-free quantile cache, so a
+    /// file carrying this field is never reused (see
+    /// [`BinCache::check_compatible`]), and a view keyed to one factor cannot
+    /// be mistaken for another's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridMeta>,
+}
+
+/// The quantisation grid a bin view's edges sit on (Issue #177).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GridMeta {
+    /// [`crate::quantise::SCHEME`].
+    pub scheme: String,
+    /// The factor.
+    pub factor: f64,
 }
 
 /// Loaded bin cache.
@@ -161,6 +179,44 @@ impl BinCache {
                 out.push(bin_of(&self.edges[f], x));
             }
         }
+    }
+
+    /// This cache with every feature's edges moved onto the grid of `factor`
+    /// ([`crate::quantise::grid_edges`]), keyed by the scheme and the factor
+    /// (Issue #177). Every split the search finds on the view is then a split
+    /// on the grid, and the rows it bins are partitioned exactly as the
+    /// grafted condition partitions them. Refuses a view that is already on a
+    /// grid: edges are only ever quantised from the quantile cache.
+    pub fn quantised(&self, factor: f64) -> Result<Self, BinCacheError> {
+        if let Some(g) = &self.meta.grid {
+            return Err(BinCacheError::Stale(format!(
+                "bin view is already on the {} {} grid",
+                g.scheme, g.factor
+            )));
+        }
+        let edges: Vec<Vec<f32>> = self
+            .edges
+            .iter()
+            .map(|e| crate::quantise::grid_edges(e, factor))
+            .collect();
+        let mut meta = self.meta.clone();
+        meta.effective_bins = edges.iter().map(|e| (e.len() + 1) as u16).collect();
+        meta.grid = Some(GridMeta {
+            scheme: crate::quantise::SCHEME.into(),
+            factor,
+        });
+        Ok(Self { meta, edges })
+    }
+
+    /// Whether every edge is on the grid this view declares. `false` for the
+    /// quantile cache, which declares none.
+    pub fn edges_on_grid(&self) -> bool {
+        self.meta.grid.as_ref().is_some_and(|g| {
+            self.edges
+                .iter()
+                .flatten()
+                .all(|&e| crate::quantise::on_grid(e, g.factor))
+        })
     }
 
     /// Robust scale of a feature (inter-quartile range of its edges, or 1.0).
@@ -275,6 +331,12 @@ impl BinCache {
     ) -> Result<(), BinCacheError> {
         let m = &self.meta;
         let stale = |m: String| Err(BinCacheError::Stale(m));
+        if let Some(g) = &m.grid {
+            return stale(format!(
+                "a {} {} grid view is not a quantile cache",
+                g.scheme, g.factor
+            ));
+        }
         if m.algorithm_version != ALGORITHM_VERSION {
             return stale(format!(
                 "algorithm {} != {ALGORITHM_VERSION}",
@@ -432,6 +494,7 @@ pub fn build_bin_cache(
         sample_records,
         sample_stride: stride,
         created_at_unix: crate::incumbent::now_unix(),
+        grid: None,
     };
     Ok(BinCache { meta, edges })
 }
@@ -540,6 +603,47 @@ mod tests {
         assert_eq!(back.edges, a.edges);
         assert_eq!(back.meta.corpus_identity, corpus.identity);
         back.check_compatible(&corpus, 16).unwrap();
+    }
+
+    /// Issue #177 — the grid view moves every edge onto the run's grid,
+    /// keeps the bin count honest, and is never mistaken for (or written as)
+    /// the shared quantile cache.
+    #[test]
+    fn a_grid_view_puts_every_edge_on_the_grid_and_is_not_a_quantile_cache() {
+        let tmp = tempfile::tempdir().unwrap();
+        skewed_corpus(tmp.path(), 2000);
+        let cfg = TrainingDataConfig::new(2, 1);
+        let corpus = corpus_info(tmp.path(), &cfg).unwrap();
+        let opts = BinBuildOptions {
+            bins: 64,
+            ..Default::default()
+        };
+        let quantile = build_bin_cache(tmp.path(), &cfg, &corpus, &opts).unwrap();
+        assert!(!quantile.edges_on_grid());
+        for &factor in &crate::quantise::FACTORS {
+            let grid = quantile.quantised(factor).unwrap();
+            assert!(grid.edges_on_grid(), "factor {factor}");
+            assert_eq!(grid.meta.grid.as_ref().unwrap().factor, factor);
+            for (f, e) in grid.edges.iter().enumerate() {
+                assert!(e.windows(2).all(|w| w[0] < w[1]), "strictly increasing");
+                assert!(e.len() <= quantile.edges[f].len());
+                assert_eq!(grid.meta.effective_bins[f] as usize, e.len() + 1);
+            }
+            assert!(
+                grid.quantised(factor).is_err(),
+                "a grid view is not re-gridded"
+            );
+            assert!(matches!(
+                grid.check_compatible(&corpus, 64),
+                Err(BinCacheError::Stale(_))
+            ));
+        }
+        // The coarsest grid merges cells the quantile edges kept apart.
+        let coarse = quantile.quantised(0.1).unwrap();
+        assert!(
+            coarse.edges[1].len() < quantile.edges[1].len()
+                || coarse.edges[0].len() < quantile.edges[0].len()
+        );
     }
 
     #[test]

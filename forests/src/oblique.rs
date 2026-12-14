@@ -44,6 +44,9 @@ pub struct ObliqueControls {
     pub jitter_rounds: usize,
     /// Maximum terms (2 or 3).
     pub max_terms: usize,
+    /// Quantisation factor (Issue #177): every coefficient, relative to the
+    /// hyperplane's largest, and the threshold are grid points of it.
+    pub factor: f64,
 }
 
 /// Best threshold for the projection `p = Σ w·x` (one-sided and two-leaf kinds).
@@ -100,22 +103,36 @@ fn project(sample: &RawSample, cols: &[usize], weights: &[f32], out: &mut Vec<f3
     }));
 }
 
+/// Evaluate the hyperplane `weights` over `cols` **as it will be grafted**
+/// (Issue #177): the coefficients are quantised first
+/// ([`crate::quantise::quantise_hyperplane`]), the projection is the `f32` sum
+/// the `IF` kernel computes in term order, and the threshold is searched over
+/// grid points only — each record's projection is moved up to the grid point
+/// closing its cell, which partitions the records exactly as `p > t` does for
+/// a grid point `t`. The leaves are fitted on that partition. `None` when
+/// fewer than two terms survive quantisation.
 fn evaluate(
     sample: &RawSample,
     cols: &[usize],
     weights: &[f32],
-    controls: &SearchControls,
+    controls: &ObliqueControls,
     origin: &str,
     buf: &mut Vec<f32>,
 ) -> Option<ObliqueCandidate> {
-    project(sample, cols, weights, buf);
+    let kept = crate::quantise::quantise_hyperplane(weights, controls.factor)?;
+    let cols: Vec<usize> = kept.iter().map(|&(i, _)| cols[i]).collect();
+    let weights: Vec<f32> = kept.iter().map(|&(_, w)| w).collect();
+    project(sample, &cols, &weights, buf);
+    for p in buf.iter_mut() {
+        *p = crate::quantise::ceil_to_grid(*p, controls.factor);
+    }
     let (t, l, r, gain, affected) =
-        best_threshold(buf, &sample.residual, &sample.weight, controls)?;
+        best_threshold(buf, &sample.residual, &sample.weight, &controls.stump)?;
     let root = Node::Split {
         condition: Condition {
             terms: cols
                 .iter()
-                .zip(weights)
+                .zip(&weights)
                 .map(|(&c, &w)| Term::input(sample.features[c], w))
                 .collect(),
             threshold: t,
@@ -158,7 +175,7 @@ pub fn search_oblique(
             for sign in [1.0f32, -1.0] {
                 let cols = [a, b];
                 let w = [norm(a, 1.0), norm(b, 0.5 * sign)];
-                if let Some(c) = evaluate(sample, &cols, &w, &controls.stump, "axis+1", &mut buf) {
+                if let Some(c) = evaluate(sample, &cols, &w, controls, "axis+1", &mut buf) {
                     found.push(c);
                 }
             }
@@ -179,14 +196,7 @@ pub fn search_oblique(
             .iter()
             .map(|&c| norm(c, rng.random_range(-1.0f32..1.0)))
             .collect();
-        if let Some(c) = evaluate(
-            sample,
-            &cols,
-            &w,
-            &controls.stump,
-            "random-sparse",
-            &mut buf,
-        ) {
+        if let Some(c) = evaluate(sample, &cols, &w, controls, "random-sparse", &mut buf) {
             found.push(c);
         }
     }
@@ -216,8 +226,7 @@ pub fn search_oblique(
                 for delta in [0.8f32, 1.25] {
                     let mut w = weights.clone();
                     w[i] *= delta;
-                    if let Some(c) =
-                        evaluate(sample, &cols, &w, &controls.stump, "jitter", &mut buf)
+                    if let Some(c) = evaluate(sample, &cols, &w, controls, "jitter", &mut buf)
                         && c.gain > best.gain
                     {
                         best = c;
@@ -277,6 +286,7 @@ mod tests {
             random_combos: 20,
             jitter_rounds: 3,
             max_terms: 2,
+            factor: 0.05,
         };
         let mut rng = StdRng::seed_from_u64(1);
         let found = search_oblique(&sample, &[1.0, 1.0, 1.0], &ob, Some(0), &mut rng);
@@ -299,5 +309,75 @@ mod tests {
             found,
             search_oblique(&sample, &[1.0, 1.0, 1.0], &ob, Some(0), &mut rng2)
         );
+        // Issue #177: every hyperplane is on the grid, relative to its
+        // largest coefficient, and its leaves are the means of the partition
+        // the grafted condition actually makes.
+        for cand in &found {
+            let Node::Split {
+                condition,
+                left,
+                right,
+            } = &cand.root
+            else {
+                panic!("an oblique candidate is a split");
+            };
+            assert!(crate::quantise::condition_on_grid(condition, 0.05));
+            let max = condition
+                .terms
+                .iter()
+                .map(|t| t.weight.abs())
+                .fold(0.0f32, f32::max);
+            assert_eq!(max, 1.0, "normalised by its largest coefficient");
+            let (mut nl, mut sl, mut nr, mut sr) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            for (v, r) in values.iter().zip(&residual) {
+                if condition.goes_right(v) {
+                    (nr, sr) = (nr + 1.0, sr + f64::from(*r));
+                } else {
+                    (nl, sl) = (nl + 1.0, sl + f64::from(*r));
+                }
+            }
+            for (leaf, n, s) in [(left, nl, sl), (right, nr, sr)] {
+                let Node::Leaf { correction, .. } = **leaf else {
+                    panic!("leaves")
+                };
+                assert!(
+                    correction == 0.0 || (f64::from(correction) - s / n).abs() < 1e-4,
+                    "leaf {correction} vs partition mean {}",
+                    s / n
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_hyperplane_that_quantises_to_one_term_is_not_offered() {
+        // The second coefficient rounds to zero on the 0.1 grid.
+        let sample = RawSample {
+            features: vec![0, 1],
+            values: (0..200)
+                .flat_map(|i| [i as f32 / 100.0 - 1.0, 0.5])
+                .collect(),
+            residual: (0..200).map(|i| if i < 100 { -0.2 } else { 0.2 }).collect(),
+            weight: vec![1.0; 200],
+        };
+        let ob = ObliqueControls {
+            stump: SearchControls {
+                min_leaf_records: 5.0,
+                ..Default::default()
+            },
+            count: 2,
+            random_combos: 0,
+            jitter_rounds: 0,
+            max_terms: 2,
+            factor: 0.1,
+        };
+        let mut buf = Vec::new();
+        assert!(evaluate(&sample, &[0, 1], &[1.0, 0.04], &ob, "t", &mut buf).is_none());
+        let kept = evaluate(&sample, &[0, 1], &[1.0, -0.5], &ob, "t", &mut buf).unwrap();
+        let Node::Split { condition, .. } = &kept.root else {
+            panic!()
+        };
+        assert_eq!(condition.terms.len(), 2);
+        assert!(crate::quantise::on_grid(condition.threshold, 0.1));
     }
 }

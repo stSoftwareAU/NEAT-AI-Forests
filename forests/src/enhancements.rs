@@ -201,6 +201,7 @@ mod tests {
                 search_records: 100,
                 incumbent_checksum: "abc".into(),
                 seed: Some(7),
+                quantise: None,
                 notes: vec!["sampled".into()],
             },
         )

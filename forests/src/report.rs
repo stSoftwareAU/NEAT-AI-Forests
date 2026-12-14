@@ -52,6 +52,11 @@ pub struct AcceptedGain {
     pub affected_fraction: f64,
     /// Wall ms since run start.
     pub at_wall_ms: u64,
+    /// The quantisation factor the winner's conditions were made under
+    /// (Issue #177): its own, so a replayed patch keeps its origin's. Absent
+    /// for patches that make no condition and for older journals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantise_factor: Option<f64>,
 }
 
 /// Candidate-level comparison of exact and hypothetical sampled ranks.
@@ -191,6 +196,10 @@ pub struct JournalReport {
     /// the run header. Empty for journals from older builds.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub arms: String,
+    /// The run's quantisation factor and where it came from (Issue #177),
+    /// from the run header. Absent for journals from older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantise: Option<crate::quantise::QuantiseProvenance>,
 }
 
 fn bump(map: &mut BTreeMap<String, StrategyStats>, key: &str, f: impl FnOnce(&mut StrategyStats)) {
@@ -210,11 +219,15 @@ pub fn report_from_lines(lines: &[JournalLine]) -> JournalReport {
             JournalLine::RunHeader {
                 timestamp_unix,
                 arms,
+                quantise,
                 ..
             } => {
                 start.get_or_insert(*timestamp_unix);
                 if r.arms.is_empty() {
                     r.arms.clone_from(arms);
+                }
+                if r.quantise.is_none() {
+                    r.quantise.clone_from(quantise);
                 }
             }
             JournalLine::Baseline(b) => {
@@ -340,6 +353,7 @@ pub fn report_from_lines(lines: &[JournalLine]) -> JournalReport {
                             improvement: imp,
                             affected_fraction: c.affected_fraction,
                             at_wall_ms: at,
+                            quantise_factor: c.patch.provenance.quantise.as_ref().map(|q| q.factor),
                         });
                     }
                     r.score_trajectory.push(e.baseline_score + imp);
@@ -624,6 +638,13 @@ mod tests {
             scorer_ms: 1,
             created_at_unix: 0,
         };
+        let quantise = crate::quantise::QuantisePolicy {
+            factor: 0.025,
+            source: crate::quantise::FactorSource::Drawn,
+        }
+        .provenance(1, "c");
+        let mut w = cand("w", "histogram-stump", true, Some(0.02));
+        w.patch.provenance.quantise = Some(quantise.clone());
         let exp = ExperimentRecord {
             ranking_mode: None,
             ranking: None,
@@ -644,7 +665,7 @@ mod tests {
             candidates_discarded: 0,
             discarded: Vec::new(),
             candidates: vec![
-                cand("w", "histogram-stump", true, Some(0.02)),
+                w,
                 cand("l", "histogram-stump", true, Some(-0.01)),
                 cand("b", "random-stump", false, Some(0.005)),
             ],
@@ -686,6 +707,7 @@ mod tests {
                 arms: "refine-leaves=8:drawn,refit-every=0:set".into(),
                 cache_state: None,
                 cache_dir_resolved: None,
+                quantise: Some(quantise.clone()),
             },
             JournalLine::Baseline(baseline.clone()),
             JournalLine::Experiment(Box::new(exp)),
@@ -708,6 +730,8 @@ mod tests {
         let r = report_from_lines(&lines);
         assert_eq!(r.iterations, 1);
         assert_eq!(r.arms, "refine-leaves=8:drawn,refit-every=0:set");
+        assert_eq!(r.quantise, Some(quantise));
+        assert_eq!(r.accepted[0].quantise_factor, Some(0.025));
         assert_eq!(r.acceptances, 1);
         assert!((r.cumulative_improvement.unwrap() - 0.02).abs() < 1e-12);
         assert!((r.improvement_per_wall_hour.unwrap() - 0.6).abs() < 1e-9);

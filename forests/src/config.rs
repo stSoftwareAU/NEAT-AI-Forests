@@ -177,6 +177,11 @@ pub struct ForestsConfig {
     pub max_iterations: Option<u64>,
     /// RNG seed (`None` = drawn).
     pub seed: Option<u64>,
+    /// Quantisation factor every new condition is put on (Issue #177).
+    /// `None` = drawn per run from [`crate::quantise::FACTORS`] by the seed;
+    /// there is no unquantised setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantise_factor: Option<f64>,
     /// Strict minimum authoritative improvement.
     pub min_improvement: f64,
     /// Bins per observation.
@@ -359,6 +364,7 @@ impl Default for ForestsConfig {
             timeout: Duration::from_secs(DEFAULT_TIMEOUT_SECONDS),
             max_iterations: None,
             seed: None,
+            quantise_factor: None,
             min_improvement: DEFAULT_MIN_IMPROVEMENT,
             bins: crate::bins::DEFAULT_BINS,
             bin_sample_records: crate::bins::DEFAULT_BIN_SAMPLE_RECORDS,
@@ -420,6 +426,9 @@ impl Default for ForestsConfig {
 impl ForestsConfig {
     /// Validate cross-field constraints; error messages name the flag.
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(f) = self.quantise_factor {
+            crate::quantise::validate_factor(f)?;
+        }
         if self.bins < 2 || self.bins > crate::bins::MAX_BINS {
             return Err(format!("--bins must be in 2..={}", crate::bins::MAX_BINS));
         }

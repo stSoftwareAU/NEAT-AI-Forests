@@ -199,6 +199,50 @@ patches the family itself produced. Only `drawn` arms count. One run proves
 nothing: the champion and corpus move between runs, so expect a few dozen per
 arm before reading a verdict.
 
+## Quantised conditions (Issue #177)
+
+Every condition a run creates is quantised to one factor drawn for the run.
+The policy itself is the canonical one in NEAT-AI#4272, principle 14; this
+section only says how Forests applies it.
+
+- **One factor per run.** Unless `--quantise-factor` sets it, the run draws
+  one of `0.01`, `0.025`, `0.05` and `0.1` from the run seed with a fixed
+  salt, so `--seed` reproduces the draw. There is no unquantised setting, and
+  an explicit factor must be in `(0, 1]`.
+- **A stable grid anchored at zero.** Grid points are whole multiples of the
+  factor, in the input's own units (scheme `grid-v1`), so the same factor
+  gives the same grid on every corpus and every run.
+- **Applied before the search, not after it.** The bin cache's quantile edges
+  are moved up to the grid point that closes their cell before any histogram
+  is built, so every split the search can score is already a grid threshold
+  and its leaves are fitted on that partition. Hidden-neuron columns are
+  snapped the same way. Oblique splits quantise the hyperplane first (weights
+  divided by the largest, rounded to the grid, terms that round to zero
+  dropped; a hyperplane left with one term is not offered), then search
+  thresholds on the grid. XGBoost imports are regenerated on the grid
+  (`docs/xgboost-control.md`).
+- **Checked before grafting.** Each new patch is stamped with the run's
+  quantisation, then every condition is checked to be on the grid; a patch
+  (or a whole combination) with an off-grid condition is discarded with the
+  reason in the journal. A replayed patch keeps the quantisation it was made
+  under and is never relabelled.
+
+Every condition neuron an accepted patch adds is tagged
+`forests-quantise-factor` with the factor it was made under:
+
+```text
+factor=0.025,scheme=grid-v1,source=drawn,seed=42,corpus=<identity>,patch=<patch id>
+```
+
+A creature the run changes also carries the run's own tag, the same string
+without `patch=`, beside `forests-arms`. The journal's run header records the
+same provenance (`quantise`) even on a run that accepts nothing, and
+`neat_ai_forests report` copies it with each accepted patch's own factor.
+`scripts/report-experiments.sh` adds a per-factor table: drawn runs at each
+factor with their acceptances and gain, and the accepted patches made at that
+factor. Keeping the neuron tags through Rebase and compaction is owned by
+those repositories.
+
 ## Measuring them
 
 `neat_ai_forests report` aggregates per strategy: generated, promoted, fully

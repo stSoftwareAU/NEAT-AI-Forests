@@ -483,6 +483,11 @@ pub struct Provenance {
     /// Free-form notes (sampling rates, jitter offsets, scale factor …).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// The factor the patch's conditions were quantised to, and the run and
+    /// training data that made them (Issue #177). `None` for a patch that
+    /// makes no condition, and in records written before quantisation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantise: Option<crate::quantise::QuantiseProvenance>,
 }
 
 /// A complete patch.

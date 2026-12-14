@@ -703,6 +703,7 @@ mod tests {
                 sample_records: values.len() as u64,
                 sample_stride: 1,
                 created_at_unix: 0,
+                grid: None,
             },
             edges,
         }

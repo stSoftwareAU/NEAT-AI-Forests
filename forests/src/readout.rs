@@ -674,6 +674,7 @@ fn placeholder(
                 search_records: rows as u64,
                 incumbent_checksum: checksum.to_string(),
                 seed: None,
+                quantise: None,
                 notes,
             },
         ),

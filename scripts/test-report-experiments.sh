@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Hermetic tests for scripts/report-experiments.sh's per-arm table (Issue #147).
+# Hermetic tests for scripts/report-experiments.sh's per-arm table (Issue #147)
+# and per-factor table (Issue #177).
 #
 # The `report` subcommand is replaced through FORESTS_BIN by a stub that prints
 # a prepared report for each journal, so no case needs cargo or a real run.
@@ -24,18 +25,27 @@ SH
 chmod +x "${STUB}"
 
 # One run: name, arms tag, acceptances, cumulative gain, wall ms, full calls,
-# accepted strategies (space separated).
+# accepted strategies (space separated), and optionally the run's quantise
+# factor, its source, and the accepted patches' own factors (space separated).
 run() {
   local name="$1" arms="$2" acc="$3" gain="$4" wall="$5" calls="$6" strategies="$7"
-  local accepted="" s
+  local factor="${8:-}" source="${9:-drawn}" patch_factors="${10:-}"
+  local accepted="" s i=0 pf quantise=""
+  # shellcheck disable=SC2206
+  local pfs=(${patch_factors})
   for s in ${strategies}; do
-    accepted+="${accepted:+,}{\"iteration\":1,\"id\":\"x\",\"strategy\":\"${s}\",\"depth\":1,\"improvement\":0.0,\"affectedFraction\":0.5,\"atWallMs\":1}"
+    pf="${pfs[$i]:-}"
+    accepted+="${accepted:+,}{\"iteration\":1,\"id\":\"x\",\"strategy\":\"${s}\",\"depth\":1,\"improvement\":0.0,\"affectedFraction\":0.5,\"atWallMs\":1${pf:+,\"quantiseFactor\":${pf}}}"
+    i=$((i + 1))
   done
+  if [[ -n "${factor}" ]]; then
+    quantise=",\"quantise\":{\"factor\":${factor},\"scheme\":\"grid-v1\",\"source\":\"${source}\",\"runSeed\":1,\"corpus\":\"c\"}"
+  fi
   : >"${WORK_DIR}/${name}.jsonl"
   cat >"${WORK_DIR}/${name}.fixture.json" <<JSON
 {"iterations":3,"acceptances":${acc},"cumulativeImprovement":${gain},
  "improvementPerWallHour":null,"wallMs":${wall},"candidatesFullScored":${calls},
- "accepted":[${accepted}],"stopReason":"timeout","arms":"${arms}"}
+ "accepted":[${accepted}],"stopReason":"timeout","arms":"${arms}"${quantise}}
 JSON
 }
 
@@ -73,5 +83,21 @@ assert_eq "older journal in the summary" "1" "$(printf '%s\n' "${out}" | grep -c
 echo "Test 5: no arms at all prints no per-arm table"
 out_old="$(FORESTS_BIN="${STUB}" "${REPORT}" "${WORK_DIR}/d.jsonl")"
 assert_eq "no table" "0" "$(printf '%s\n' "${out_old}" | grep -c '^per-arm' || true)"
+
+echo "Test 6: runs and accepted patches grouped by factor"
+run q1 "" 2 0.002 "${H}" 10 "histogram-stump histogram-stump" 0.05 drawn "0.05 0.05"
+run q2 "" 1 0.004 "${H}" 20 "histogram-stump" 0.01 drawn "0.01"
+# A set factor is not compared, but its patches still count at their factor;
+# a replayed patch counts at its origin's factor.
+run q3 "" 2 0.5 "${H}" 10 "histogram-stump replay" 0.05 set "0.05 0.01"
+out_q="$(FORESTS_BIN="${STUB}" "${REPORT}" "${WORK_DIR}"/{q1,q2,q3,d}.jsonl)"
+frow() { printf '%s\n' "${out_q}" | awk -v f="$1" '
+  /^per-factor/ { t = 1; next }
+  t && $1 == f { $1 = ""; sub(/^ +/, ""); print; exit }'; }
+assert_eq "factor 0.05" "1 2 2.000e-03 2.000e-04 3" "$(frow 0.05 | tr -s ' ')"
+assert_eq "factor 0.01" "1 1 4.000e-03 2.000e-04 2" "$(frow 0.01 | tr -s ' ')"
+
+echo "Test 7: no factor at all prints no per-factor table"
+assert_eq "no factor table" "0" "$(printf '%s\n' "${out}" | grep -c '^per-factor' || true)"
 
 report_summary

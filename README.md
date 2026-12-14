@@ -249,6 +249,7 @@ experiment back on the table.
 | `--hidden-features` | drawn (#147) | hidden neurons upstream of the anchor offered to the search as extra split columns each iteration, ranked by the residual they explain (#139); cannot be combined with `--enhancements` |
 | `--refit-every` | drawn (#147) | refit every leaf on the creature in one ridge least-squares solve every N iterations on each output (counted per output), and on each output's first iteration after a corpus change (#137); cannot be combined with `--enhancements` |
 | `--no-random-arms` | off | leave the four family flags above off when unset, instead of drawing them at random from the seed (#147) |
+| `--quantise-factor` | drawn (#177) | quantise every new condition to this factor, in `(0, 1]`; unset, one of `0.01`, `0.025`, `0.05`, `0.1` is drawn per run from the seed. There is no unquantised setting (see `docs/strategies.md`) |
 | `--refit-records` | `20000` | search-set rows held in memory for the refit solve (0 = all) |
 | `--refit-steps` | `0.25,0.5,1.0` | step multipliers tried on the refit's least-squares step |
 | `--refit-ridges` | `1.0,0.1` | ridge strengths tried, relative to each leaf's curvature |
@@ -425,9 +426,9 @@ this, which is also what the fleet's check-in guard verifies before committing:
 
 | Metadata | What happens to it |
 |---|---|
-| creature-level `tags` | preserved in their original order; `score`, `error`, `forests` and `forests-detail` upserted |
+| creature-level `tags` | preserved in their original order; `score`, `error`, `forests`, `forests-detail`, `forests-arms` and `forests-quantise-factor` upserted |
 | per-neuron `tags` | preserved by neuron uuid, for every neuron the source carried |
-| neurons the graft appended | tagged `forests` / `forests-patch` with the run, iteration, patch and verified Δscore that created them |
+| neurons the graft appended | tagged `forests` / `forests-patch` with the run, iteration, patch and verified Δscore that created them; condition neurons also `forests-quantise-factor` with the factor they were made under (#177) |
 | creature-level `uuid` | dropped — NEAT-AI derives it from content, and the content changed |
 | `memetic` | dropped — it describes fine-tuning of the structure the graft has just altered, and its keys resolve by runtime neuron id, which the constants a graft inserts shift |
 
@@ -460,7 +461,7 @@ run that accepted nothing and a negative delta is reported rather than hidden.
 - Exact iterations additionally record `rankingMode`, `ranking` (baseline, candidate count, cohort size, hosted/fallback execution and reason, timing, diagnostic FP/FN), `verificationMs` and total `scoringMs`. Candidates carry `exactScore`, `exactDelta`, `exactRank`, `screenRank`, `screenPromoted` and `screenBypass` where measured. `fullScore` / `fullDelta` retain ordinary full-verification meanings; ranking-only candidates have neither. A diagnostic screen is marked `diagnosticOnly`. Older journals without these fields still read.
 - `summary` — stop reason, iterations, acceptances, opening/final score, wall time.
 
-`neat_ai_forests report` folds the journal into the economics metrics: cumulative improvement, **improvement per wall-clock hour**, time to first acceptance, candidates per minute, search vs scorer time, screen false-positive/negative rates, and per-strategy / per-backend / per-depth winner counts and accepted gain. It also emits `rankComparisons` rows (exact rank versus hypothetical screen rank), `exactCandidatesPerIteration` (cohort candidates, or legacy full-scored candidates), separate ranking/verification times and a wall split. `verificationScorerMs` is included in `fullScorerMs`; do not add it twice. `scripts/report-experiments.sh` compares several journals side by side, and groups runs by their randomly drawn family arms (`forests-arms`, #147).
+`neat_ai_forests report` folds the journal into the economics metrics: cumulative improvement, **improvement per wall-clock hour**, time to first acceptance, candidates per minute, search vs scorer time, screen false-positive/negative rates, and per-strategy / per-backend / per-depth winner counts and accepted gain. It also emits `rankComparisons` rows (exact rank versus hypothetical screen rank), `exactCandidatesPerIteration` (cohort candidates, or legacy full-scored candidates), separate ranking/verification times and a wall split. `verificationScorerMs` is included in `fullScorerMs`; do not add it twice. `scripts/report-experiments.sh` compares several journals side by side, groups runs by their randomly drawn family arms (`forests-arms`, #147), and groups runs and accepted patches by quantisation factor (#177).
 
 `neat_ai_forests compare <control.jsonl> <treatment.jsonl>` reads two journals and applies the predeclared exact-ranking A/B rule (#136). It prints a JSON verdict: `pass` when the treatment's improvement per wall hour is at least 1.5× the control's, `miss` below that. It reports `invalid` when the arms are not a clean comparison (for example a missing run header or summary, a journal holding more than one run, a differing seed, source checksum, corpus identity or config key other than the ranking mode, the five cohort-width knobs and the four path keys (`creature`, `trainingData`, `outputDir`, `cacheDir`), a control whose five cohort-width knobs are not today's defaults, differing or unrecorded cache states at start (`cacheState`), arms whose run headers record the same resolved cache directory (`cacheDir`, else `trainingData`, resolved by each run itself) or none, a wrong ranking mode or an experiment that ran the other mode, or any scorer failure or baseline veto) and `unmeasurable` when the control's improvement per wall hour is zero, negative or absent, or the treatment's is absent. Those two write the reasons to stderr and exit non-zero. It runs nothing; it only reads journals.
 
@@ -871,6 +872,7 @@ NEAT-AI-Forests/
 │   │   ├── oblique.rs         # multi-feature linear splits (#14)
 │   │   ├── patch.rs           # portable patch format + evaluator (#7)
 │   │   ├── promote.rs         # legacy screen / exact rank + authoritative verification
+│   │   ├── quantise.rs        # per-run quantisation factor, grid, gate, forests-quantise-factor tag (#177)
 │   │   ├── refine.rs          # read trees back + refine their leaves (#140)
 │   │   ├── readout.rs         # MINIMUM readout chain + equal IF pair refit (#158)
 │   │   ├── readout/dead.rs    # dead-branch flatten of IFs whose condition never changes sign (#164)
