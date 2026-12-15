@@ -7,6 +7,15 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
+- **Grafts and refits honour frozen neurons and synapses (Issue #176).**
+  `graft::gate_candidate(before, after)` runs
+  `neat_core::check_frozen_topology` first and refuses a candidate with
+  `GraftError::Frozen`; grafts, the leaf refit and the readout all pass through
+  it, and only the refused candidate is discarded and journaled. A frozen
+  shared constant is never reused, and a leaf with a frozen value synapse is
+  left out of the refit. `frozen::frozen_weight_candidates` is the explicit
+  one-value lever. Pins move to neat-core v0.40.0 and Rebase v0.1.27.
+
 - **Every new condition is quantised to a per-run factor (Issue #177).** One
   factor per run, drawn from `0.01`, `0.025`, `0.05` and `0.1` by the seed or
   set with `--quantise-factor`, sets a zero-anchored grid that the bin edges,

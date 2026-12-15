@@ -848,7 +848,7 @@ pub fn readout_candidates(
         let id = short_id(format!(
             "{checksum}|{output}|{corpus_identity}|chain|{theta1:?}"
         ));
-        match gate_candidate(&c) {
+        match gate_candidate(creature, &c) {
             Ok(()) => candidates.push(placeholder(
                 c,
                 id,
@@ -920,7 +920,7 @@ pub fn readout_candidates(
                 let id = short_id(format!(
                     "{checksum}|{output}|{corpus_identity}|pairs|{theta2:?}|{new_weights:?}"
                 ));
-                match gate_candidate(&c) {
+                match gate_candidate(creature, &c) {
                     Ok(()) => candidates.push(placeholder(
                         c,
                         id,
@@ -1161,7 +1161,7 @@ impl Fit<'_> {
         candidates: &mut Vec<Candidate>,
         discarded: &mut Vec<(String, String)>,
     ) {
-        match gate_candidate(&c) {
+        match gate_candidate(self.creature, &c) {
             Ok(()) => candidates.push(placeholder(
                 c,
                 id,
@@ -1181,6 +1181,7 @@ mod tests {
     use super::*;
     use crate::corpus::write_bin_file;
     use crate::graft::fixtures::{identity_creature, if_output_creature, min_clamped_if_creature};
+    use crate::graft::gate_structure;
     use neat_core::{NeuronExport, SynapseExport};
 
     fn controls() -> ReadoutControls {
@@ -1379,6 +1380,33 @@ mod tests {
         assert_eq!(batch.summary.links, 2);
     }
 
+    /// Issue #176: a chain refit that would move a frozen synapse is refused
+    /// by the gate, and the refusal is reported rather than panicking.
+    #[test]
+    fn a_frozen_chain_synapse_blocks_the_chain_refit() {
+        let mut original = fixture();
+        let i = edge(&original, "input-3", "clamp-0");
+        original.synapses[i].frozen = Some(true);
+        let (tmp, _) = corpus_for(&shifted_chain(), inputs(400));
+        let batch = run(&original, tmp.path(), 400);
+        assert!(
+            !batch.candidates.iter().any(|c| c
+                .patch
+                .provenance
+                .notes
+                .contains(&"step=chain".to_string())),
+            "no chain candidate"
+        );
+        assert!(
+            batch
+                .discarded
+                .iter()
+                .any(|(_, why)| why.contains("frozen synapse")),
+            "{:?}",
+            batch.discarded
+        );
+    }
+
     #[test]
     fn a_nan_input_is_refused_as_a_formula_mismatch() {
         let original = fixture();
@@ -1529,7 +1557,7 @@ mod tests {
             syn("live-clamp", "body-if", 0.7, None),
         ]);
         let c = sorted(c);
-        gate_candidate(&c).unwrap();
+        gate_structure(&c).unwrap();
         c
     }
 
@@ -1713,7 +1741,7 @@ mod tests {
     #[test]
     fn equal_partners_stay_equal_under_the_one_sided_step() {
         let original = with_pair(live_fixture(), 2.0);
-        gate_candidate(&original).unwrap();
+        gate_structure(&original).unwrap();
         let target = with_pair(live_fixture(), 2.0);
         let target = changed_target_from(target, |t| {
             let i = edge(t, "live-clamp", "body-if");
@@ -1751,7 +1779,7 @@ mod tests {
         c.neurons.retain(|n| n.uuid != "feat");
         c.synapses.retain(|s| s.to_uuid != "feat");
         let c = sorted(c);
-        gate_candidate(&c).unwrap();
+        gate_structure(&c).unwrap();
         let (tmp, _) = corpus_for(&c, inputs(300));
         let batch = run(&c, tmp.path(), 300);
         assert_eq!(batch.summary.clamps, 0);
@@ -1842,7 +1870,7 @@ mod tests {
             synapse_of("sub-if", "body-if", 0.6, Some("negative")),
         ]);
         let c = sorted(c);
-        gate_candidate(&c).unwrap();
+        gate_structure(&c).unwrap();
         c
     }
 
@@ -1967,7 +1995,7 @@ mod tests {
             });
         };
         let original = changed_target_from(taken_fixture(), strip);
-        gate_candidate(&original).unwrap();
+        gate_structure(&original).unwrap();
         let target = changed_target_from(original.clone(), |t| {
             let i = edge(t, "c-pos", "sub-if");
             t.synapses[i].weight = 0.8;
@@ -1997,21 +2025,21 @@ mod tests {
         a.synapses[i].weight = 0.3;
         a.neurons.retain(|n| n.uuid != "c-pos");
         let a = sorted(a);
-        gate_candidate(&a).unwrap();
+        gate_structure(&a).unwrap();
         check(a);
         // (b) an extra outward condition synapse.
         let mut b = taken_fixture();
         b.synapses
             .push(synapse_of("sub-if", "body-if", 0.1, Some("condition")));
         let b = sorted(b);
-        gate_candidate(&b).unwrap();
+        gate_structure(&b).unwrap();
         check(b);
         // (c) a readout condition that changes sign.
         let mut c = taken_fixture();
         c.synapses.retain(|s| s.from_uuid != "one");
         c.neurons.retain(|n| n.uuid != "one");
         let c = sorted(c);
-        gate_candidate(&c).unwrap();
+        gate_structure(&c).unwrap();
         let batch = check(c);
         assert!(
             batch.summary.branch_skipped.is_some(),
@@ -2050,7 +2078,7 @@ mod tests {
             memetic: None,
         };
         let c = sorted(c);
-        gate_candidate(&c).unwrap();
+        gate_structure(&c).unwrap();
         c
     }
 

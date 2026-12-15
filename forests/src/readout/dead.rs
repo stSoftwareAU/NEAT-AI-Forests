@@ -165,7 +165,7 @@ pub(super) fn dead_branch_candidates(
     }
     let flat = outcome.creature;
 
-    if let Err(e) = gate_candidate(&flat) {
+    if let Err(e) = gate_candidate(creature, &flat) {
         discarded.push((label, e.to_string()));
         return Ok(());
     }

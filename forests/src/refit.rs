@@ -235,6 +235,10 @@ pub fn build_problem(
     let mut gain = Vec::new();
     for (l, leaf) in view.leaves.iter().enumerate() {
         if let Some((synapse, bias)) = value_edge(creature, &leaf.attach.uuid, leaf.attach.role) {
+            // A frozen value synapse stays out of the solve (Issue #176).
+            if creature.synapses[synapse].is_frozen() {
+                continue;
+            }
             column[l] = Some(leaves.len() as u32);
             leaves.push((l, synapse, bias));
             gain.push(leaf.gain);
@@ -334,7 +338,7 @@ pub fn apply(
             out.synapses[synapse].weight += d / bias;
         }
     }
-    gate_candidate(&out)?;
+    gate_candidate(creature, &out)?;
     Ok(out)
 }
 
@@ -645,6 +649,36 @@ mod tests {
                 "refit missed the optimum"
             );
         }
+    }
+
+    /// Issue #176: a leaf whose value synapse is frozen stays out of the solve,
+    /// keeps its weight bit for bit, and the other leaves still refit.
+    #[test]
+    fn a_frozen_leaf_is_left_out_of_the_refit() {
+        let w = world(full_strength);
+        let mut shrunk = fixtures::planted(&identity_creature(4, 1), 0.5);
+        let view = ForestView::read(&shrunk, 0).unwrap();
+        let leaf = &view.leaves[0];
+        let (edge, _) = value_edge(&shrunk, &leaf.attach.uuid, leaf.attach.role).unwrap();
+        shrunk.synapses[edge].frozen = Some(true);
+        let set = w.set(&shrunk);
+        let problem = build_problem(&shrunk, 0, &set, w.tmp.path(), 512, 0).unwrap();
+        assert_eq!(problem.leaves.len(), 5);
+        let (delta, _) = problem.solve(1e-9, 200);
+        let refitted = apply(&shrunk, &problem, &delta, 1.0).unwrap();
+        assert_eq!(
+            refitted.synapses[edge].weight.to_bits(),
+            shrunk.synapses[edge].weight.to_bits()
+        );
+        assert!(refitted.synapses[edge].is_frozen());
+        assert!(
+            refitted
+                .synapses
+                .iter()
+                .zip(&shrunk.synapses)
+                .any(|(a, b)| a.weight != b.weight),
+            "another leaf must still move"
+        );
     }
 
     /// The zero step is the incumbent, and a larger ridge shrinks the step
