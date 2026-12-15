@@ -1470,6 +1470,44 @@ mod tests {
         assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
     }
 
+    /// Issue #176: the batch journals a discard naming a frozen mark.
+    fn frozen_discard(batch: &ReadoutBatch) -> bool {
+        batch
+            .discarded
+            .iter()
+            .any(|(_, why)| why.contains("frozen"))
+    }
+
+    fn freeze(c: &mut CreatureExport, from: &str, to: &str, role: Option<&str>) {
+        let i = c
+            .synapses
+            .iter()
+            .position(|s| {
+                s.from_uuid == from && s.to_uuid == to && s.synapse_type.as_deref() == role
+            })
+            .unwrap();
+        c.synapses[i].frozen = Some(true);
+    }
+
+    /// Issue #176: the pairs step is refused whole when a synapse of the pair
+    /// is frozen; the unfrozen control still offers it.
+    #[test]
+    fn a_frozen_pair_synapse_blocks_the_pairs_step() {
+        let (tmp, _) = corpus_for(&with_pair(fixture(), 2.6), inputs(400));
+        let pairs = |b: &ReadoutBatch| {
+            b.candidates
+                .iter()
+                .any(|c| c.patch.provenance.notes.contains(&"step=pairs".to_string()))
+        };
+        let control = run(&with_pair(fixture(), 2.0), tmp.path(), 400);
+        assert!(pairs(&control), "{:?}", control.discarded);
+        let mut original = with_pair(fixture(), 2.0);
+        freeze(&mut original, "input-1", "body-if", Some("negative"));
+        let batch = run(&original, tmp.path(), 400);
+        assert!(!pairs(&batch), "no pairs candidate");
+        assert!(frozen_discard(&batch), "{:?}", batch.discarded);
+    }
+
     #[test]
     fn project_never_writes_a_zero_weight_or_a_non_finite_one() {
         assert_eq!(project(0.0, 0.5), 1e-6);
@@ -1620,6 +1658,26 @@ mod tests {
         assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
         assert_eq!(batch.summary.one_sided, 2);
         assert!(batch.summary.sse_one_sided.is_some());
+    }
+
+    /// Issue #176: `Fit::offer` gates the one-sided step against the original,
+    /// so a frozen live-branch synapse blocks it.
+    #[test]
+    fn a_frozen_live_branch_synapse_blocks_the_one_sided_step() {
+        let target = changed_target(|t| {
+            let i = edge(t, "input-1", "body-if");
+            t.synapses[i].weight = 2.5;
+        });
+        let (tmp, _) = corpus_for(&target, inputs(400));
+        let mut original = live_fixture();
+        let i = edge(&original, "input-1", "body-if");
+        original.synapses[i].frozen = Some(true);
+        let batch = run(&original, tmp.path(), 400);
+        assert!(
+            batch.candidates.iter().all(|c| !note(c, "step=one-sided")),
+            "no one-sided candidate"
+        );
+        assert!(frozen_discard(&batch), "{:?}", batch.discarded);
     }
 
     #[test]
@@ -1933,6 +1991,27 @@ mod tests {
         assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
     }
 
+    /// Issue #176: `Fit::offer` gates the taken-branch step against the
+    /// original, so a frozen branch synapse blocks it.
+    #[test]
+    fn a_frozen_branch_synapse_blocks_the_taken_step() {
+        let target = changed_target_from(taken_fixture(), |t| {
+            let i = edge(t, "c-pos", "sub-if");
+            t.synapses[i].weight = 0.8;
+            let i = edge(t, "c-neg", "sub-if");
+            t.synapses[i].weight = -0.1;
+        });
+        let mut original = taken_fixture();
+        let i = edge(&original, "c-pos", "sub-if");
+        original.synapses[i].frozen = Some(true);
+        let (_tmp, _, batch) = taken_run(&original, &target, inputs_wide(400, 5));
+        assert!(
+            batch.candidates.iter().all(|c| !note(c, "step=taken")),
+            "no taken candidate"
+        );
+        assert!(frozen_discard(&batch), "{:?}", batch.discarded);
+    }
+
     #[test]
     fn a_branch_no_record_takes_is_not_stepped() {
         let always_positive = |t: &mut CreatureExport| {
@@ -2137,6 +2216,25 @@ mod tests {
                 .unwrap()
                 .contains("no MINIMUM readout chain")
         );
+    }
+
+    /// Issue #176: the dead-branch flatten is gated against the original, so
+    /// a frozen `IF` (refused by `gate_candidate`) or a frozen branch neuron it
+    /// would remove (refused already by core's cleanup) blocks it.
+    #[test]
+    fn a_frozen_if_or_branch_neuron_blocks_the_dead_branch_flatten() {
+        for frozen in ["dead-if", "h-b"] {
+            let mut original = dead_fixture();
+            let p = original
+                .neurons
+                .iter()
+                .position(|n| n.uuid == frozen)
+                .unwrap();
+            original.neurons[p].frozen = Some(true);
+            let (batch, _) = dead_run(&original, dead_inputs(60, |_| 2.0), &controls());
+            assert!(dead_candidates(&batch).is_empty(), "{frozen}");
+            assert!(frozen_discard(&batch), "{frozen}: {:?}", batch.discarded);
+        }
     }
 
     #[test]

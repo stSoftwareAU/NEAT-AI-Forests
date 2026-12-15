@@ -77,10 +77,10 @@ flowchart LR
 
 <!-- vibe-spec-review inputs="diff+issue-body" -->
 
-- **met** — do not add, remove, or retarget a synapse on a frozen neuron — evidence: `forests/src/graft.rs::grafting_onto_a_frozen_point_wise_output_is_refused`, `forests/src/graft.rs::frozen_clamps_survive_the_walk_but_a_frozen_body_is_refused`, `forests/src/graft.rs::a_frozen_constant_is_not_reused_as_a_shared_source`, `forests/src/graft.rs::the_gate_refuses_a_changed_frozen_neuron_and_a_retargeted_synapse` — reviewer: met
+- **met** — do not add, remove, or retarget a synapse on a frozen neuron — evidence: `forests/src/graft.rs::grafting_onto_a_frozen_point_wise_output_is_refused`, `forests/src/graft.rs::frozen_clamps_survive_the_walk_but_a_frozen_body_is_refused`, `forests/src/graft.rs::a_frozen_constant_is_not_reused_as_a_shared_source`, `forests/src/graft.rs::the_gate_refuses_a_changed_frozen_neuron_and_a_retargeted_synapse`, `forests/src/readout.rs::a_frozen_if_or_branch_neuron_blocks_the_dead_branch_flatten` — reviewer: met
 - **met** — do not change a frozen neuron's squash or its type — evidence: `forests/src/graft.rs::the_gate_refuses_a_changed_frozen_neuron_and_a_retargeted_synapse` — reviewer: met
 - **met** — an IF output that is not itself frozen may still take a new graft on its branches — evidence: `forests/src/graft.rs::an_unfrozen_if_output_takes_a_graft_beside_frozen_synapses` — reviewer: met
-- **met** — a frozen synapse weight changes only in an explicit refit: one finite value per candidate — evidence: `forests/src/refit.rs::a_frozen_leaf_is_left_out_of_the_refit`, `forests/src/readout.rs::a_frozen_chain_synapse_blocks_the_chain_refit`, `forests/src/frozen.rs::each_value_gets_its_own_slot_and_a_refusal_drops_no_other` — reviewer: met
+- **met** — a frozen synapse weight changes only in an explicit refit: one finite value per candidate — evidence: `forests/src/refit.rs::a_frozen_leaf_is_left_out_of_the_refit`, `forests/src/readout.rs::a_frozen_chain_synapse_blocks_the_chain_refit`, `forests/src/readout.rs::a_frozen_pair_synapse_blocks_the_pairs_step`, `forests/src/readout.rs::a_frozen_live_branch_synapse_blocks_the_one_sided_step`, `forests/src/readout.rs::a_frozen_branch_synapse_blocks_the_taken_step`, `forests/src/frozen.rs::each_value_gets_its_own_slot_and_a_refusal_drops_no_other` — reviewer: met
 - **met** — The caller supplies the values and scores each candidate. A rejection of one value must not drop another. — evidence: `forests/src/frozen.rs::each_value_gets_its_own_slot_and_a_refusal_drops_no_other`, `forests/src/frozen.rs::a_non_frozen_or_unknown_key_is_refused_in_every_slot`, `forests/src/frozen.rs::no_values_gives_no_candidates` — reviewer: met
 - **unrequested** — `Cargo.lock` collapses the Windows-only `windows-sys` 0.101.0/0.61.2 pair into 0.61.2 — reviewer: unrequested — reason: a side effect of the canonical `family-pins.sh` re-lock; no crate version changed and it affects Windows targets only
 - **unrequested** — `neat-ai-rebase` moves v0.1.26 → v0.1.27 — reviewer: unrequested — reason: Rebase must carry the same neat-core (`hold-core-pin.sh`), and v0.1.27 is the release on core v0.40.0, the first Rebase with `frozen`
@@ -116,7 +116,19 @@ This repository has no `CODING-STANDARDS.md`, so the reviewer used `CONTRIBUTING
     - `a_frozen_constant_is_not_reused_as_a_shared_source`
     - `the_gate_refuses_a_changed_frozen_neuron_and_a_retargeted_synapse`: `NeuronChanged` for squash and for type, and `SynapseRemoved` for a retarget, with an unchanged control.
   - `forests/src/refit.rs::a_frozen_leaf_is_left_out_of_the_refit`
-  - `forests/src/readout.rs::a_frozen_chain_synapse_blocks_the_chain_refit`
+  - `forests/src/readout.rs`, one test per readout gate site, each through
+    `readout_candidates` and each asserting no candidate for that step plus a
+    discard that names the frozen mark:
+    - `a_frozen_chain_synapse_blocks_the_chain_refit`: the chain site.
+    - `a_frozen_pair_synapse_blocks_the_pairs_step`: the pairs site, with an
+      unfrozen control that does offer `step=pairs`.
+    - `a_frozen_live_branch_synapse_blocks_the_one_sided_step` and
+      `a_frozen_branch_synapse_blocks_the_taken_step`: `Fit::offer`, which the
+      one-sided, taken and clamp steps share.
+    - `a_frozen_if_or_branch_neuron_blocks_the_dead_branch_flatten`: the
+      dead-branch flatten in `readout/dead.rs`. A frozen `dead-if` is refused
+      by `gate_candidate`; a frozen `h-b` is refused earlier by core's cleanup
+      ("frozen neuron h-b was removed").
   - `forests/src/frozen.rs`:
     - `each_value_gets_its_own_slot_and_a_refusal_drops_no_other`: NaN and `1e39` (f32 overflow) refused in their own slots.
     - `a_non_frozen_or_unknown_key_is_refused_in_every_slot`
@@ -127,15 +139,23 @@ This repository has no `CODING-STANDARDS.md`, so the reviewer used `CONTRIBUTING
   to `core_graft_error`. One of the seven was a fixture fault: an unsorted
   synapse list, now sorted with `sort_synapses_canonically`. All pass after
   the change.
-- Edited existing tests: ten fixture guards in `forests/src/readout.rs` now
-  call `gate_structure(&c)` instead of `gate_candidate(&c)`. They check fixture
+- Red check for the readout sites: with the pairs site, `Fit::offer` and the
+  dead-branch flatten each changed to gate the candidate against itself
+  (`gate_candidate(&c, &c)` / `gate_candidate(&flat, &flat)`), the four new
+  pairs, one-sided, taken and dead-branch tests failed. They pass with the
+  original creature restored as `before`.
+- Edited existing tests: nine fixture guards in `forests/src/readout.rs` now
+  call `gate_structure(&c)` instead of `gate_candidate(&c)`, plus the
+  `use crate::graft::gate_structure;` import. They check fixture
   validity, and `gate_structure` is the unchanged old gate body, so their
   protection is the same. No assertion was removed.
 - `forests/tests/readme_contract.rs::repository_layout_lists_every_source_file`
   first failed on the missing `frozen.rs` line. README.md now lists it, and the
   test passes.
-- `./quality.sh < /dev/null` on the final code head passed ("All quality
-  checks passed!"). That run included 309 lib tests,
+- On the final head: `cargo fmt --all -- --check`, `cargo clippy
+  --all-targets -- -D warnings` and `cargo test --lib` (313 passed) are clean.
+- `./quality.sh < /dev/null` on the code head before the readout-site tests
+  passed ("All quality checks passed!"). That run included 309 lib tests,
   `scripts/test-check-neat-core-version.sh` and
   `scripts/check-neat-core-version.sh` (`neat-core 0.40.0 matches handled
   baseline 0.40.0`).
@@ -143,6 +163,3 @@ This repository has no `CODING-STANDARDS.md`, so the reviewer used `CONTRIBUTING
 Not done or not checked:
 
 - No real-scorer or GPU run on a production creature that carries frozen marks.
-- `forests/src/readout/dead.rs` passes the original creature to the gate, but
-  no frozen-specific test covers it. It shares the gate that the tests above
-  cover.
