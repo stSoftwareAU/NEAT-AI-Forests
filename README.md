@@ -342,6 +342,9 @@ weight stays finite, within ±1e6 and off zero, and the chain is then refitted.
 There is at most one `taken` candidate. The candidates
 are `chain`, `pairs`, `one-sided`, one `clamp` per qualifying clamp, `taken` and `dead-branch`. All use
 strategy `readout`; every one but `dead-branch` changes only existing weights and biases, and a losing candidate is never written.
+Each of these fits holds a synapse marked `frozen` at its exact weight and
+still moves the others, and `dead-branch` drops only an `IF` whose flatten
+would break a frozen mark (#182).
 
 Issue #164 adds `dead-branch`, which runs whether or not a `MINIMUM` chain
 exists, on any `IF` on the creature. It needs the whole corpus (a stride above

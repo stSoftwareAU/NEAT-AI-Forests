@@ -16,9 +16,13 @@
 //! outcome instead: the flattened creature must give bit-identical outputs on
 //! every record before it is offered. Acceptance stays the run's full-corpus
 //! scorer gate, which takes it only on a strictly higher score.
+//!
+//! An `IF` whose flatten would break a frozen mark is dropped and recorded; the
+//! other decided `IF`s are still offered.
 
 use neat_core::{
-    CreatureExport, SquashType, StaticIfRewrite, SynapseType, flatten_corpus_decided_ifs,
+    CleanupError, CorpusIfError, CreatureExport, SquashType, StaticIfRewrite, SynapseType,
+    flatten_corpus_decided_ifs,
 };
 
 use super::{
@@ -26,7 +30,10 @@ use super::{
     live::{Branch, SignTally},
     placeholder, scan, short_id, squash_of,
 };
-use crate::{candidates::Candidate, graft::gate_candidate};
+use crate::{
+    candidates::Candidate,
+    graft::{GraftError, gate_candidate},
+};
 
 /// One `IF` whose condition the scan will tally.
 struct Watched {
@@ -39,7 +46,7 @@ struct Watched {
 /// Offer one candidate that flattens every `IF` whose condition keeps one sign
 /// on every record. The `Err` comes only from scanning the original creature
 /// or the corpus; every refusal is recorded in `summary.dead_skipped` or
-/// `discarded`.
+/// `discarded`. A frozen `IF` is dropped on its own and the rest are offered.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dead_branch_candidates(
     creature: &CreatureExport,
@@ -148,27 +155,63 @@ pub(super) fn dead_branch_candidates(
         return Ok(());
     }
 
-    let uuids: Vec<&str> = decided.iter().map(|d| d.uuid.as_str()).collect();
+    let mut kept = decided.clone();
+    let flat = match flatten_gated(creature, &kept) {
+        Flat::Done(o) => o,
+        Flat::Refused(why) => {
+            let uuids: Vec<&str> = decided.iter().map(|d| d.uuid.as_str()).collect();
+            let id = short_id(format!(
+                "{checksum}|{output}|{corpus_identity}|dead-branch|{uuids:?}"
+            ));
+            discarded.push((format!("{id} (readout dead-branch)"), why));
+            return Ok(());
+        }
+        Flat::Frozen(_) => {
+            // Drop only the IFs whose flatten breaks a frozen mark.
+            kept.clear();
+            let mut last = None;
+            for d in &decided {
+                kept.push(d.clone());
+                match flatten_gated(creature, &kept) {
+                    Flat::Done(o) => last = Some(o),
+                    Flat::Frozen(e) => {
+                        kept.pop();
+                        let id = short_id(format!(
+                            "{checksum}|{output}|{corpus_identity}|dead-branch|{}",
+                            d.uuid
+                        ));
+                        discarded.push((
+                            format!("{id} (readout dead-branch)"),
+                            format!(
+                                "IF {}: flattening it would break a frozen mark: {e}",
+                                d.uuid
+                            ),
+                        ));
+                    }
+                    Flat::Refused(why) => {
+                        let uuids: Vec<&str> = decided.iter().map(|d| d.uuid.as_str()).collect();
+                        let id = short_id(format!(
+                            "{checksum}|{output}|{corpus_identity}|dead-branch|{uuids:?}"
+                        ));
+                        discarded.push((format!("{id} (readout dead-branch)"), why));
+                        return Ok(());
+                    }
+                }
+            }
+            match last {
+                Some(o) if !kept.is_empty() => o,
+                _ => return Ok(()),
+            }
+        }
+    };
+    let uuids: Vec<&str> = kept.iter().map(|d| d.uuid.as_str()).collect();
     let id = short_id(format!(
         "{checksum}|{output}|{corpus_identity}|dead-branch|{uuids:?}"
     ));
     let label = format!("{id} (readout dead-branch)");
-    let outcome = match flatten_corpus_decided_ifs(creature, &decided, false) {
-        Ok(o) => o,
-        Err(e) => {
-            discarded.push((label, e.to_string()));
-            return Ok(());
-        }
+    let Some(flat) = flat else {
+        return Ok(());
     };
-    if !outcome.changed {
-        return Ok(());
-    }
-    let flat = outcome.creature;
-
-    if let Err(e) = gate_candidate(creature, &flat) {
-        discarded.push((label, e.to_string()));
-        return Ok(());
-    }
 
     // Core trusts the proof; check the error did not move, record by record.
     let before = output_bits(creature, corpus)?;
@@ -227,7 +270,7 @@ pub(super) fn dead_branch_candidates(
     let rows = before.len() / width;
     let removed_neurons = creature.neurons.len().saturating_sub(flat.neurons.len());
     let removed_synapses = creature.synapses.len().saturating_sub(flat.synapses.len());
-    summary.dead_ifs = decided.len();
+    summary.dead_ifs = kept.len();
     summary.dead_neurons_removed = removed_neurons;
     summary.dead_synapses_removed = removed_synapses;
     candidates.push(placeholder(
@@ -239,7 +282,7 @@ pub(super) fn dead_branch_candidates(
         rows,
         vec![
             "step=dead-branch".into(),
-            format!("ifs={}", decided.len()),
+            format!("ifs={}", kept.len()),
             format!("removed_neurons={removed_neurons}"),
             format!("removed_synapses={removed_synapses}"),
             format!("rows={rows}"),
@@ -247,6 +290,35 @@ pub(super) fn dead_branch_candidates(
         ],
     ));
     Ok(())
+}
+
+/// The outcome of flattening and gating one set of decided `IF`s.
+enum Flat {
+    /// The gated flat creature, or `None` when the flatten changed nothing.
+    Done(Option<CreatureExport>),
+    /// A frozen mark would break.
+    Frozen(String),
+    /// Any other refusal.
+    Refused(String),
+}
+
+/// Flatten `decided` and gate the result against `creature`.
+fn flatten_gated(creature: &CreatureExport, decided: &[StaticIfRewrite]) -> Flat {
+    let outcome = match flatten_corpus_decided_ifs(creature, decided, false) {
+        Ok(o) => o,
+        Err(CorpusIfError::Cleanup(CleanupError::FrozenTopology(e))) => {
+            return Flat::Frozen(e.to_string());
+        }
+        Err(e) => return Flat::Refused(e.to_string()),
+    };
+    if !outcome.changed {
+        return Flat::Done(None);
+    }
+    match gate_candidate(creature, &outcome.creature) {
+        Ok(_) => Flat::Done(Some(outcome.creature)),
+        Err(GraftError::Frozen(e)) => Flat::Frozen(e.to_string()),
+        Err(e) => Flat::Refused(e.to_string()),
+    }
 }
 
 /// Every output activation of `creature` on every record, as `f32` bits, row

@@ -29,6 +29,14 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **The readout holds frozen weights instead of refusing the step (Issue #182).**
+  Every readout fit (the chain refit, the pairs, one-sided, clamp and taken
+  steps, each with its second chain refit) holds a `frozen` synapse at its
+  exact weight and still moves the other parameters; an equal pair with a
+  frozen synapse is left out of the pairs step. The dead-branch flatten drops
+  only an `IF` whose flatten would break a frozen mark, records it as a
+  discard naming it, and still offers the other decided `IF`s. Biases still
+  move, as neat-core does not freeze them.
 - **Grafts no longer emit redundant zero-weight synapses (Issue #160).** A
   split whose threshold is `±0.0`, a leaf correction of exactly zero and a
   zero slope no longer emit their `±0.0` role edge when the role keeps

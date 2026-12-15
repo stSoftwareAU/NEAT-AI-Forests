@@ -293,7 +293,7 @@ fn one_sided(
         .iter()
         .filter_map(|&i| {
             let s = &fit.creature.synapses[i];
-            (s.weight != 0.0 && s.weight.is_finite())
+            (s.weight != 0.0 && s.weight.is_finite() && !s.is_frozen())
                 .then(|| column_of(fit.creature, &s.from_uuid).map(|col| (i, col)))
                 .flatten()
         })
@@ -406,6 +406,11 @@ fn refit_clamp(
     let mut grad = vec![0.0; theta1.len()];
     let phi = lm_fit(
         &phi0,
+        &[
+            c.synapses[i1].is_frozen(),
+            c.synapses[i2].is_frozen(),
+            false,
+        ],
         fit.max_iterations,
         |phi| {
             cache
@@ -446,7 +451,7 @@ fn refit_clamp(
         .zip(fit.zs)
         .map(|(row, &z)| shifted(&phi, row, z))
         .collect();
-    let theta2 = fit_chain(theta1, fit.xs, &z2, fit.ys, fit.max_iterations);
+    let theta2 = fit_chain(theta1, fit.fixed, fit.xs, &z2, fit.ys, fit.max_iterations);
     let sse2 = sse(&theta2, fit.xs, &z2, fit.ys);
     if sse2 >= fit.sse1 {
         return Ok(());

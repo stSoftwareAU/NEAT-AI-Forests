@@ -304,6 +304,22 @@ fn read_theta(creature: &CreatureExport, chain: &ReadoutChain) -> Vec<f64> {
         .collect()
 }
 
+/// Which of [`read_theta`]'s parameters are frozen synapses and must not move.
+/// Core does not freeze a bias, so the `c` of every link is always free.
+fn frozen_theta(creature: &CreatureExport, chain: &ReadoutChain) -> Vec<bool> {
+    chain
+        .links
+        .iter()
+        .flat_map(|l| {
+            [
+                creature.synapses[l.input_synapse].is_frozen(),
+                creature.synapses[l.inner_synapse].is_frozen(),
+                false,
+            ]
+        })
+        .collect()
+}
+
 fn write_theta(creature: &mut CreatureExport, chain: &ReadoutChain, theta: &[f64]) {
     for (k, l) in chain.links.iter().enumerate() {
         creature.synapses[l.input_synapse].weight = theta[3 * k];
@@ -462,9 +478,11 @@ fn accumulate(jtj: &mut [Vec<f64>], jtr: &mut [f64], jac: &[f64], r: f64) {
 /// Levenberg-Marquardt over any parameter vector. `sse_of` is the exact
 /// objective, `normal_equations` fills a zeroed `JᵀJ` and `Jᵀr` at a point, and
 /// `project` pulls a stepped point back inside the bounds. A step is kept only
-/// when the exact SSE falls.
+/// when the exact SSE falls. A `fixed` parameter never moves: its row and column
+/// of `JᵀJ` and its `Jᵀr` are zeroed and its value is copied back bit for bit.
 fn lm_fit(
     theta0: &[f64],
+    fixed: &[bool],
     max_iterations: usize,
     sse_of: impl Fn(&[f64]) -> f64,
     mut normal_equations: impl FnMut(&[f64], &mut Vec<Vec<f64>>, &mut Vec<f64>),
@@ -481,6 +499,11 @@ fn lm_fit(
         let mut jtj = vec![vec![0.0; p]; p];
         let mut jtr = vec![0.0; p];
         normal_equations(&theta, &mut jtj, &mut jtr);
+        for i in (0..p).filter(|&i| fixed[i]) {
+            jtj[i].iter_mut().for_each(|v| *v = 0.0);
+            jtj.iter_mut().for_each(|row| row[i] = 0.0);
+            jtr[i] = 0.0;
+        }
         let max_diag = (0..p).map(|i| jtj[i][i]).fold(0.0, f64::max).max(1e-12);
         let mut improved = None;
         while lambda <= 1e12 {
@@ -490,7 +513,10 @@ fn lm_fit(
             }
             if let Some(delta) = solve_dense(a, jtr.clone()) {
                 let stepped: Vec<f64> = theta.iter().zip(&delta).map(|(t, d)| t + d).collect();
-                let cand = project(&stepped, &theta);
+                let mut cand = project(&stepped, &theta);
+                for i in (0..p).filter(|&i| fixed[i]) {
+                    cand[i] = theta[i];
+                }
                 let s = sse_of(&cand);
                 if s < current {
                     improved = Some((cand, s));
@@ -512,10 +538,18 @@ fn lm_fit(
 }
 
 /// Levenberg-Marquardt on the chain's SSE.
-fn fit_chain(theta0: &[f64], x: &[f32], z: &[f32], y: &[f32], max_iterations: usize) -> Vec<f64> {
+fn fit_chain(
+    theta0: &[f64],
+    fixed: &[bool],
+    x: &[f32],
+    z: &[f32],
+    y: &[f32],
+    max_iterations: usize,
+) -> Vec<f64> {
     let mut grad = vec![0.0; theta0.len()];
     lm_fit(
         theta0,
+        fixed,
         max_iterations,
         |theta| sse(theta, x, z, y),
         |theta, jtj, jtr| {
@@ -776,6 +810,7 @@ pub fn readout_candidates(
     let n_neurons = creature.neurons.len();
     let out_column = creature.input + n_neurons - creature.output + output;
     let theta0 = read_theta(creature, &chain);
+    let fixed = frozen_theta(creature, &chain);
     let theta0_32 = to_f32(&theta0);
 
     // Pass 1: cache (x, z, y) and check the formula against the network.
@@ -839,7 +874,7 @@ pub fn readout_candidates(
     }
 
     // Chain refit.
-    let theta1 = fit_chain(&theta0, &xs, &zs, &ys, controls.max_iterations);
+    let theta1 = fit_chain(&theta0, &fixed, &xs, &zs, &ys, controls.max_iterations);
     let sse1 = sse(&theta1, &xs, &zs, &ys);
     summary.sse_chain = Some(sse1);
     if sse1 < sse0 {
@@ -874,6 +909,7 @@ pub fn readout_candidates(
         corpus,
         chain: &chain,
         pairs: &pairs,
+        fixed: &fixed,
         theta1: &theta1,
         xs: &xs,
         zs: &zs,
@@ -886,15 +922,21 @@ pub fn readout_candidates(
     };
 
     // Shared step on equal IF pairs.
-    if chain.if_feeds_chain_only && !pairs.is_empty() {
-        let sources: Vec<usize> = pairs.iter().map(|q| q.source).collect();
+    let steppable: Vec<&EqualPair> = pairs
+        .iter()
+        .filter(|p| {
+            !creature.synapses[p.positive].is_frozen() && !creature.synapses[p.negative].is_frozen()
+        })
+        .collect();
+    if chain.if_feeds_chain_only && !steppable.is_empty() {
+        let sources: Vec<usize> = steppable.iter().map(|q| q.source).collect();
         if let Some(Step { eta, g, q }) = fit.shared_step(&sources, &|_, _| true)?.step {
-            let new_weights: Vec<f64> = pairs
+            let new_weights: Vec<f64> = steppable
                 .iter()
                 .zip(&g)
                 .map(|(pair, gs)| creature.synapses[pair.positive].weight - eta * gs)
                 .collect();
-            let moved = pairs
+            let moved = steppable
                 .iter()
                 .zip(&new_weights)
                 .any(|(pair, &w)| project(w, creature.synapses[pair.positive].weight) != w);
@@ -908,12 +950,12 @@ pub fn readout_candidates(
                 ));
             } else {
                 let z2 = fit.shifted(&q, eta);
-                let theta2 = fit_chain(&theta1, &xs, &z2, &ys, controls.max_iterations);
+                let theta2 = fit_chain(&theta1, &fixed, &xs, &z2, &ys, controls.max_iterations);
                 let sse2 = sse(&theta2, &xs, &z2, &ys);
                 summary.sse_pairs = Some(sse2);
                 let mut c = creature.clone();
                 write_theta(&mut c, &chain, &theta2);
-                for (pair, &w) in pairs.iter().zip(&new_weights) {
+                for (pair, &w) in steppable.iter().zip(&new_weights) {
                     c.synapses[pair.positive].weight = w;
                     c.synapses[pair.negative].weight = w;
                 }
@@ -930,7 +972,7 @@ pub fn readout_candidates(
                         rows,
                         vec![
                             "step=pairs".into(),
-                            format!("pairs={}", pairs.len()),
+                            format!("pairs={}", steppable.len()),
                             format!("eta={eta}"),
                             format!("links={k}"),
                             format!("rows={rows}"),
@@ -992,6 +1034,8 @@ struct Fit<'a> {
     corpus: Corpus<'a>,
     chain: &'a ReadoutChain,
     pairs: &'a [EqualPair],
+    /// Chain parameters that must not move (frozen synapses).
+    fixed: &'a [bool],
     theta1: &'a [f64],
     xs: &'a [f32],
     zs: &'a [f32],
@@ -1127,7 +1171,14 @@ impl Fit<'_> {
     ) -> f64 {
         let new_weights: Vec<f64> = edits.iter().map(|&(_, w)| w).collect();
         let z2 = self.shifted(&step.q, step.eta);
-        let theta2 = fit_chain(self.theta1, self.xs, &z2, self.ys, self.max_iterations);
+        let theta2 = fit_chain(
+            self.theta1,
+            self.fixed,
+            self.xs,
+            &z2,
+            self.ys,
+            self.max_iterations,
+        );
         let sse2 = sse(&theta2, self.xs, &z2, self.ys);
         let mut c = self.creature.clone();
         write_theta(&mut c, self.chain, &theta2);
@@ -1380,31 +1431,36 @@ mod tests {
         assert_eq!(batch.summary.links, 2);
     }
 
-    /// Issue #176: a chain refit that would move a frozen synapse is refused
-    /// by the gate, and the refusal is reported rather than panicking.
+    /// The frozen synapse keeps its bits and its mark in a candidate.
+    fn assert_held(c: &CreatureExport, original: &CreatureExport, from: &str, to: &str) {
+        let (a, b) = (
+            &c.synapses[edge(c, from, to)],
+            &original.synapses[edge(original, from, to)],
+        );
+        assert_eq!(a.weight.to_bits(), b.weight.to_bits(), "{from}->{to}");
+        assert!(a.is_frozen(), "{from}->{to} lost its mark");
+    }
+
+    fn moved(c: &CreatureExport, original: &CreatureExport, from: &str, to: &str) -> bool {
+        weight_of(c, from, to).to_bits() != weight_of(original, from, to).to_bits()
+    }
+
+    /// Issue #182: a frozen chain synapse is held fixed while the rest of the
+    /// chain refits, so the step is still offered.
     #[test]
-    fn a_frozen_chain_synapse_blocks_the_chain_refit() {
+    fn a_frozen_chain_synapse_holds_while_the_chain_refits() {
         let mut original = fixture();
-        let i = edge(&original, "input-3", "clamp-0");
-        original.synapses[i].frozen = Some(true);
+        freeze(&mut original, "input-3", "clamp-0", None);
         let (tmp, _) = corpus_for(&shifted_chain(), inputs(400));
         let batch = run(&original, tmp.path(), 400);
-        assert!(
-            !batch.candidates.iter().any(|c| c
-                .patch
-                .provenance
-                .notes
-                .contains(&"step=chain".to_string())),
-            "no chain candidate"
-        );
-        assert!(
-            batch
-                .discarded
-                .iter()
-                .any(|(_, why)| why.contains("frozen synapse")),
-            "{:?}",
-            batch.discarded
-        );
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=chain"))
+            .unwrap_or_else(|| panic!("a chain candidate: {:?}", batch.discarded));
+        assert_held(&cand.creature, &original, "input-3", "clamp-0");
+        assert!(moved(&cand.creature, &original, "body-if", "clamp-0"));
+        assert!(!frozen_discard(&batch), "{:?}", batch.discarded);
     }
 
     #[test]
@@ -1489,23 +1545,37 @@ mod tests {
         c.synapses[i].frozen = Some(true);
     }
 
-    /// Issue #176: the pairs step is refused whole when a synapse of the pair
-    /// is frozen; the unfrozen control still offers it.
+    /// Issue #182: a frozen chain synapse is held while the pairs step runs.
     #[test]
-    fn a_frozen_pair_synapse_blocks_the_pairs_step() {
+    fn a_frozen_chain_synapse_holds_while_the_pairs_step_runs() {
         let (tmp, _) = corpus_for(&with_pair(fixture(), 2.6), inputs(400));
-        let pairs = |b: &ReadoutBatch| {
-            b.candidates
-                .iter()
-                .any(|c| c.patch.provenance.notes.contains(&"step=pairs".to_string()))
-        };
-        let control = run(&with_pair(fixture(), 2.0), tmp.path(), 400);
-        assert!(pairs(&control), "{:?}", control.discarded);
+        let mut original = with_pair(fixture(), 2.0);
+        freeze(&mut original, "input-3", "clamp-0", None);
+        let batch = run(&original, tmp.path(), 400);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=pairs"))
+            .unwrap_or_else(|| panic!("a pairs candidate: {:?}", batch.discarded));
+        let c = &cand.creature;
+        assert_held(c, &original, "input-3", "clamp-0");
+        assert!(moved(c, &original, "input-1", "body-if"));
+        assert!(!frozen_discard(&batch), "{:?}", batch.discarded);
+    }
+
+    /// Issue #182: a frozen pair is left out of the pairs step, not refused.
+    #[test]
+    fn a_frozen_pair_synapse_leaves_the_pairs_step_out() {
+        let (tmp, _) = corpus_for(&with_pair(fixture(), 2.6), inputs(400));
         let mut original = with_pair(fixture(), 2.0);
         freeze(&mut original, "input-1", "body-if", Some("negative"));
         let batch = run(&original, tmp.path(), 400);
-        assert!(!pairs(&batch), "no pairs candidate");
-        assert!(frozen_discard(&batch), "{:?}", batch.discarded);
+        assert_eq!(batch.summary.pairs, 1);
+        assert!(
+            batch.candidates.iter().all(|c| !note(c, "step=pairs")),
+            "no pairs candidate"
+        );
+        assert!(!frozen_discard(&batch), "{:?}", batch.discarded);
     }
 
     #[test]
@@ -1660,24 +1730,29 @@ mod tests {
         assert!(batch.summary.sse_one_sided.is_some());
     }
 
-    /// Issue #176: `Fit::offer` gates the one-sided step against the original,
-    /// so a frozen live-branch synapse blocks it.
+    /// Issue #182: frozen chain and live-branch synapses are held while the
+    /// one-sided step moves the rest.
     #[test]
-    fn a_frozen_live_branch_synapse_blocks_the_one_sided_step() {
+    fn a_frozen_live_branch_synapse_holds_while_the_one_sided_step_runs() {
         let target = changed_target(|t| {
             let i = edge(t, "input-1", "body-if");
             t.synapses[i].weight = 2.5;
         });
         let (tmp, _) = corpus_for(&target, inputs(400));
         let mut original = live_fixture();
-        let i = edge(&original, "input-1", "body-if");
-        original.synapses[i].frozen = Some(true);
+        freeze(&mut original, "input-3", "clamp-0", None);
+        freeze(&mut original, "live-clamp", "body-if", None);
         let batch = run(&original, tmp.path(), 400);
-        assert!(
-            batch.candidates.iter().all(|c| !note(c, "step=one-sided")),
-            "no one-sided candidate"
-        );
-        assert!(frozen_discard(&batch), "{:?}", batch.discarded);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=one-sided"))
+            .unwrap_or_else(|| panic!("one-sided: {:?} {:?}", batch.summary, batch.discarded));
+        let c = &cand.creature;
+        assert_held(c, &original, "input-3", "clamp-0");
+        assert_held(c, &original, "live-clamp", "body-if");
+        assert!(moved(c, &original, "input-1", "body-if"));
+        assert!(!frozen_discard(&batch), "{:?}", batch.discarded);
     }
 
     #[test]
@@ -1765,6 +1840,39 @@ mod tests {
         );
         assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
         assert!(batch.summary.sse_clamp.unwrap() < batch.summary.sse_before);
+    }
+
+    /// Issue #182: a frozen clamp synapse and a frozen chain synapse are held
+    /// while the clamp refits its other parameters.
+    #[test]
+    fn a_frozen_clamp_synapse_holds_while_the_clamp_refits() {
+        let target = changed_target(|t| {
+            let i = edge(t, "input-2", "live-clamp");
+            t.synapses[i].weight = 0.6;
+            let i = edge(t, "feat", "live-clamp");
+            t.synapses[i].weight = 1.2;
+            let p = t
+                .neurons
+                .iter()
+                .position(|n| n.uuid == "live-clamp")
+                .unwrap();
+            t.neurons[p].bias = -0.05;
+        });
+        let (tmp, _) = corpus_for(&target, inputs(400));
+        let mut original = live_fixture();
+        freeze(&mut original, "feat", "live-clamp", None);
+        freeze(&mut original, "input-3", "clamp-0", None);
+        let batch = run(&original, tmp.path(), 400);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=clamp"))
+            .unwrap_or_else(|| panic!("clamp: {:?} {:?}", batch.summary, batch.discarded));
+        let c = &cand.creature;
+        assert_held(c, &original, "feat", "live-clamp");
+        assert_held(c, &original, "input-3", "clamp-0");
+        assert!(moved(c, &original, "input-2", "live-clamp"));
+        assert!(!frozen_discard(&batch), "{:?}", batch.discarded);
     }
 
     #[test]
@@ -1991,10 +2099,10 @@ mod tests {
         assert!(corpus_sse(c, &recs) < corpus_sse(&original, &recs));
     }
 
-    /// Issue #176: `Fit::offer` gates the taken-branch step against the
-    /// original, so a frozen branch synapse blocks it.
+    /// Issue #182: a frozen branch synapse and a frozen chain synapse are held
+    /// while the other branch weight steps.
     #[test]
-    fn a_frozen_branch_synapse_blocks_the_taken_step() {
+    fn a_frozen_branch_synapse_holds_while_the_taken_step_runs() {
         let target = changed_target_from(taken_fixture(), |t| {
             let i = edge(t, "c-pos", "sub-if");
             t.synapses[i].weight = 0.8;
@@ -2002,14 +2110,19 @@ mod tests {
             t.synapses[i].weight = -0.1;
         });
         let mut original = taken_fixture();
-        let i = edge(&original, "c-pos", "sub-if");
-        original.synapses[i].frozen = Some(true);
+        freeze(&mut original, "c-pos", "sub-if", Some("positive"));
+        freeze(&mut original, "input-3", "clamp-0", None);
         let (_tmp, _, batch) = taken_run(&original, &target, inputs_wide(400, 5));
-        assert!(
-            batch.candidates.iter().all(|c| !note(c, "step=taken")),
-            "no taken candidate"
-        );
-        assert!(frozen_discard(&batch), "{:?}", batch.discarded);
+        let cand = batch
+            .candidates
+            .iter()
+            .find(|c| note(c, "step=taken"))
+            .unwrap_or_else(|| panic!("taken: {:?} {:?}", batch.summary, batch.discarded));
+        let c = &cand.creature;
+        assert_held(c, &original, "c-pos", "sub-if");
+        assert_held(c, &original, "input-3", "clamp-0");
+        assert!(moved(c, &original, "c-neg", "sub-if"));
+        assert!(!frozen_discard(&batch), "{:?}", batch.discarded);
     }
 
     #[test]
@@ -2235,6 +2348,67 @@ mod tests {
             assert!(dead_candidates(&batch).is_empty(), "{frozen}");
             assert!(frozen_discard(&batch), "{frozen}: {:?}", batch.discarded);
         }
+    }
+
+    /// `dead_fixture` with a second, independent `IF` (`other-if`) whose
+    /// condition also keeps one sign under `dead_inputs(60, |_| 2.0)`.
+    fn two_dead_ifs_fixture() -> CreatureExport {
+        let mut c = dead_fixture();
+        let out = c.neurons.pop().unwrap();
+        c.neurons.extend([
+            neuron_of("h-c", "hidden", 0.0, Some("IDENTITY")),
+            neuron_of("h-d", "hidden", 0.0, Some("LOGISTIC")),
+            neuron_of("other-if", "hidden", 0.5, Some("IF")),
+            out,
+        ]);
+        c.synapses.extend([
+            synapse_of("input-0", "other-if", 1.0, Some("condition")),
+            synapse_of("one", "other-if", -0.25, Some("condition")),
+            synapse_of("input-1", "h-c", 1.0, None),
+            synapse_of("input-1", "h-d", 1.0, None),
+            synapse_of("one", "h-c", 0.5, None),
+            synapse_of("one", "h-d", 0.25, None),
+            synapse_of("h-c", "other-if", 1.25, Some("positive")),
+            synapse_of("h-d", "other-if", 0.5, Some("negative")),
+            synapse_of("other-if", "output-0", 1.0, None),
+        ]);
+        let c = sorted(c);
+        gate_structure(&c).unwrap();
+        c
+    }
+
+    /// Issue #182: with two decided `IF`s and one frozen, the frozen one is
+    /// left out of the flatten and journalled, and the other is flattened.
+    #[test]
+    fn a_frozen_if_is_left_out_while_the_other_if_flattens() {
+        let mut original = two_dead_ifs_fixture();
+        let p = original
+            .neurons
+            .iter()
+            .position(|n| n.uuid == "dead-if")
+            .unwrap();
+        original.neurons[p].frozen = Some(true);
+        let (batch, _) = dead_run(&original, dead_inputs(60, |_| 2.0), &controls());
+        let found = dead_candidates(&batch);
+        assert_eq!(found.len(), 1, "{:?} {:?}", batch.discarded, batch.summary);
+        assert!(note(found[0], "ifs=1"));
+        let c = &found[0].creature;
+        let squash = |c: &CreatureExport, u: &str| {
+            c.neurons
+                .iter()
+                .find(|n| n.uuid == u)
+                .map(|n| n.squash.clone())
+        };
+        assert_eq!(squash(c, "dead-if"), squash(&original, "dead-if"));
+        assert_ne!(squash(c, "other-if"), squash(&original, "other-if"));
+        assert!(
+            batch
+                .discarded
+                .iter()
+                .any(|(_, why)| why.contains("frozen") && why.contains("dead-if")),
+            "{:?}",
+            batch.discarded
+        );
     }
 
     #[test]
