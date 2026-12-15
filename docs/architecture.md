@@ -110,7 +110,10 @@ frozen anchor is refused, but a non-frozen IF output still takes the graft
 when its existing synapses are frozen. A frozen shared bias-1 constant is
 never reused; the graft creates its own. The leaf refit leaves a leaf whose
 value synapse is frozen out of the solve, so that weight is unchanged and the
-other leaves still refit. Changing a frozen weight is an explicit act:
+other leaves still refit. The readout does the same (Issue #182): its chain,
+pairs, one-sided, clamp and taken fits hold a frozen synapse's weight bit for
+bit and fit the rest, and the dead-branch flatten drops only an `IF` whose
+flatten would break a frozen mark and offers the rest. Changing a frozen weight is an explicit act:
 `frozen::frozen_weight_candidates(incumbent, &SynapseKey, values)` returns one
 gated candidate per value through `neat_core::refit_frozen_synapse`, and a
 refused value fails in its own slot (`GraftError::FrozenRefit`). The caller

@@ -204,6 +204,20 @@ pub(super) fn taken_step(
     })?;
     let mut verified: Vec<Live> = Vec::new();
     for (k, (t, factor)) in ifs.iter().enumerate() {
+        let frozen = t
+            .branch_synapses
+            .map(|i| fit.creature.synapses[i].is_frozen());
+        if max_error[k].is_none() {
+            // A frozen branch synapse must not move: no gradient for it.
+            for (g, f) in grads[k].iter_mut().zip(frozen) {
+                if f {
+                    *g = 0.0;
+                }
+            }
+            if frozen == [true, true] {
+                continue;
+            }
+        }
         match max_error[k] {
             Some(e) => summary.taken_skipped.push(format!(
                 "IF {}: the taken-branch formula does not match the compiled network (max abs error {e})",
@@ -274,6 +288,7 @@ pub(super) fn taken_step(
         .iter()
         .flat_map(|l| l.iff.branch_synapses)
         .zip(old.iter().zip(&step.g))
+        .filter(|&(i, _)| !fit.creature.synapses[i].is_frozen())
         .map(|(i, (w, g))| (i, w - step.eta * g))
         .collect();
     let head = vec![
