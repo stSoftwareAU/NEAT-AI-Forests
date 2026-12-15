@@ -179,6 +179,11 @@ pub enum GraftError {
     /// A refinement names a parent that is not a readable tree node under the
     /// patch's output — gone, rewired, or never a tree (Issue #140).
     NoSuchParent(String),
+    /// The rewrite would break a frozen mark the source creature carries
+    /// (Issue #176).
+    Frozen(neat_core::FrozenTopologyError),
+    /// An explicit refit of a frozen synapse refused one value (Issue #176).
+    FrozenRefit(neat_core::FrozenRefitError),
 }
 
 impl fmt::Display for GraftError {
@@ -242,6 +247,8 @@ impl fmt::Display for GraftError {
                 f,
                 "refinement parent `{u}` is not a readable tree node under this output; refusing to graft"
             ),
+            Self::Frozen(e) => write!(f, "rewrite breaks a frozen mark: {e}"),
+            Self::FrozenRefit(e) => write!(f, "explicit refit refused: {e}"),
         }
     }
 }
@@ -525,14 +532,34 @@ fn assert_valid(creature: &CreatureExport) -> Result<(), GraftError> {
         .map_err(|failure| GraftError::Invalid(Box::new(failure)))
 }
 
-/// The whole gate a candidate creature clears before it can escape: the
-/// validation gate, NEAT-AI-core compilation and the structural validator.
-/// Shared with candidates that change weights rather than graft structure
-/// (Issue #137).
-pub(crate) fn gate_candidate(creature: &CreatureExport) -> Result<(), GraftError> {
+/// Restate a NEAT-AI-core graft refusal: its frozen-topology refusal keeps its
+/// typed [`GraftError::Frozen`] form, every other one its text (Issue #176).
+fn core_graft_error(e: neat_core::GraftError) -> GraftError {
+    match e {
+        neat_core::GraftError::FrozenTopology(f) => GraftError::Frozen(f),
+        other => GraftError::Canonical(other.to_string()),
+    }
+}
+
+/// The structural half of the gate: the validation gate, NEAT-AI-core
+/// compilation and the structural validator. Also the gate for an explicit
+/// frozen-weight refit, where the frozen rule must not apply (Issue #176).
+pub(crate) fn gate_structure(creature: &CreatureExport) -> Result<(), GraftError> {
     assert_valid(creature)?;
     let network = compile_creature(creature).map_err(|e| GraftError::Compile(e.to_string()))?;
     validate_compiled(&network, creature)
+}
+
+/// The whole gate a candidate creature clears before it can escape: the frozen
+/// rule against the `before` it was rewritten from (owned by NEAT-AI-core,
+/// Issue #176), then [`gate_structure`]. Shared with candidates that change
+/// weights rather than graft structure (Issue #137).
+pub(crate) fn gate_candidate(
+    before: &CreatureExport,
+    after: &CreatureExport,
+) -> Result<(), GraftError> {
+    neat_core::check_frozen_topology(before, after).map_err(GraftError::Frozen)?;
+    gate_structure(after)
 }
 
 /// Reject any repeated (from, to) synapse pair — NEAT-AI's TypeScript loader
@@ -620,7 +647,8 @@ fn free_one_names(
 ///   only break the `IF` nodes this patch added.
 ///
 /// Constants are never mutated: a reused one keeps its bias and its inward
-/// (none) and outward edges. Evolution tunes the synapse weights.
+/// (none) and outward edges. Evolution tunes the synapse weights. A frozen
+/// constant is never reused, as that would add a synapse onto it (Issue #176).
 #[allow(clippy::needless_update)]
 fn allocate_ones(
     incumbent: &CreatureExport,
@@ -633,7 +661,9 @@ fn allocate_ones(
         GraftConstants::Shared => incumbent
             .neurons
             .iter()
-            .filter(|n| n.neuron_type == "constant" && n.bias == 1.0 && n.squash.is_none())
+            .filter(|n| {
+                n.neuron_type == "constant" && n.bias == 1.0 && n.squash.is_none() && !n.is_frozen()
+            })
             .map(|n| n.uuid.clone())
             .take(3)
             .collect(),
@@ -1061,14 +1091,12 @@ pub fn graft_patch_options(
     // all-or-nothing graft — a child carries no outward edge of its own, the
     // parent that reads it supplies one — and then the relay, whose source is
     // the root the batch has just placed.
-    let mut creature =
-        graft_if_nodes(&base, &em.specs).map_err(|e| GraftError::Canonical(e.to_string()))?;
+    let mut creature = graft_if_nodes(&base, &em.specs).map_err(core_graft_error)?;
     if let Some(relay) = relay {
         let spec = RelaySpec::new(relay, 0.0)
             .with_source(root_uuid.clone(), 1.0)
             .with_target_role(target_uuid.clone(), edge, SynapseType::Negative);
-        creature =
-            graft_relay_node(&creature, &spec).map_err(|e| GraftError::Canonical(e.to_string()))?;
+        creature = graft_relay_node(&creature, &spec).map_err(core_graft_error)?;
     }
 
     let added_neurons = creature.neurons.len() - incumbent.neurons.len();
@@ -1085,10 +1113,8 @@ pub fn graft_patch_options(
     // (Issue #50). It runs ahead of compilation so a broken candidate is
     // attributed to the rule it broke — `DuplicateSynapse`, `NEURON_ORDER`,
     // … — at the graft that broke it, rather than surfacing as whatever the
-    // compiler says about it downstream.
-    assert_valid(&creature)?;
-    let network = compile_creature(&creature).map_err(|e| GraftError::Compile(e.to_string()))?;
-    validate_compiled(&network, &creature)?;
+    // compiler says about it downstream. The frozen check runs first (Issue #176).
+    gate_candidate(incumbent, &creature)?;
     Ok(Grafted {
         creature,
         added_neurons,
@@ -1445,7 +1471,7 @@ mod tests {
     use super::fixtures::*;
     use super::*;
     use crate::patch::{Condition, Provenance, Term};
-    use neat_core::{SynapseExport, graft_if_node};
+    use neat_core::{FrozenTopologyError, SynapseExport, graft_if_node};
     use std::collections::HashMap;
 
     /// Resolve every neuron uuid to its index in the compiled ordering:
@@ -3527,5 +3553,167 @@ mod tests {
         let g = graft_patch(&inc, &patch).unwrap();
         assert_eq!(g.added_synapses, 4, "no redundant ±0.0 condition edge");
         assert_eq!(g.added_neurons, 3, "two constants and the IF node");
+    }
+
+    /// Mark every neuron whose uuid is listed, and every synapse for which
+    /// `pick` holds, as frozen (Issue #176).
+    fn freeze(
+        mut c: CreatureExport,
+        neurons: &[&str],
+        pick: impl Fn(&SynapseExport) -> bool,
+    ) -> CreatureExport {
+        for n in c
+            .neurons
+            .iter_mut()
+            .filter(|n| neurons.contains(&n.uuid.as_str()))
+        {
+            n.frozen = Some(true);
+        }
+        for s in c.synapses.iter_mut().filter(|s| pick(s)) {
+            s.frozen = Some(true);
+        }
+        c
+    }
+
+    fn is_added_to(err: &GraftError, to: &str) -> bool {
+        matches!(
+            err,
+            GraftError::Frozen(FrozenTopologyError::SynapseAdded { to_uuid, .. }) if to_uuid == to
+        )
+    }
+
+    /// Issue #176: a graft adds synapses to its anchor, so a frozen anchor is
+    /// refused and the same creature unfrozen grafts.
+    #[test]
+    fn grafting_onto_a_frozen_point_wise_output_is_refused() {
+        let patch = Patch::new(0, Node::stump(3, 0.0, -0.05, 0.07), Provenance::default());
+        let open = identity_creature(4, 1);
+        assert!(graft_patch(&open, &patch).is_ok(), "control");
+        let frozen = freeze(open, &["output-0"], |_| false);
+        let err = graft_patch(&frozen, &patch).unwrap_err();
+        assert!(is_added_to(&err, "output-0"), "{err:?}");
+        assert!(
+            err.to_string()
+                .starts_with("rewrite breaks a frozen mark: ")
+        );
+    }
+
+    /// Issue #176: an `IF` output that is not itself frozen still takes the
+    /// graft on both branches, however frozen its existing edges are.
+    #[test]
+    fn an_unfrozen_if_output_takes_a_graft_beside_frozen_synapses() {
+        let patch = Patch::new(0, Node::stump(3, 0.0, -0.05, 0.07), Provenance::default());
+        let inc = freeze(if_output_creature(4), &[], |_| true);
+        let g = graft_patch(&inc, &patch).unwrap();
+        let mut roles: Vec<Option<&str>> = g
+            .creature
+            .synapses
+            .iter()
+            .filter(|s| s.to_uuid == "output-0" && s.from_uuid.starts_with("forest-"))
+            .map(|s| s.synapse_type.as_deref())
+            .collect();
+        roles.sort();
+        assert_eq!(roles, [Some("negative"), Some("positive")]);
+        for old in &inc.synapses {
+            let kept = g
+                .creature
+                .synapses
+                .iter()
+                .find(|s| s.from_uuid == old.from_uuid && s.synapse_type == old.synapse_type)
+                .unwrap();
+            assert_eq!(kept.weight.to_bits(), old.weight.to_bits());
+            assert!(kept.is_frozen());
+        }
+        let frozen_out = freeze(inc, &["output-0"], |_| true);
+        let err = graft_patch(&frozen_out, &patch).unwrap_err();
+        assert!(is_added_to(&err, "output-0"), "{err:?}");
+    }
+
+    /// Issue #176: frozen clamps survive the walk past them; a frozen body is
+    /// where the graft lands, so it is refused.
+    #[test]
+    fn frozen_clamps_survive_the_walk_but_a_frozen_body_is_refused() {
+        let patch = Patch::new(0, Node::stump(0, 0.0, -0.3, 0.4), Provenance::default());
+        let clamps = freeze(min_clamped_if_creature(4), &["clamp-0", "output-0"], |s| {
+            s.to_uuid == "clamp-0" || s.to_uuid == "output-0"
+        });
+        let g = graft_patch(&clamps, &patch).unwrap();
+        for n in clamps.neurons.iter().filter(|n| n.is_frozen()) {
+            let kept = g
+                .creature
+                .neurons
+                .iter()
+                .find(|m| m.uuid == n.uuid)
+                .unwrap();
+            assert_eq!(kept, n);
+        }
+        for old in clamps.synapses.iter().filter(|s| s.is_frozen()) {
+            assert!(g.creature.synapses.contains(old), "{old:?}");
+        }
+        let body = freeze(min_clamped_if_creature(4), &["body-if"], |_| false);
+        let err = graft_patch(&body, &patch).unwrap_err();
+        assert!(is_added_to(&err, "body-if"), "{err:?}");
+    }
+
+    /// Issue #176: a frozen bias-1 constant is never reused as a shared source.
+    #[test]
+    fn a_frozen_constant_is_not_reused_as_a_shared_source() {
+        let mut frozen_one = constant("frozen-one", 1.0);
+        frozen_one.frozen = Some(true);
+        let inc = creature_carrying(4, &[frozen_one]);
+        let patch = Patch::new(0, Node::stump(3, 0.5, -0.05, 0.07), Provenance::default());
+        let g = graft_patch_with(&inc, &patch, GraftConstants::Shared).unwrap();
+        let from_frozen = |c: &CreatureExport| {
+            c.synapses
+                .iter()
+                .filter(|s| s.from_uuid == "frozen-one")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(from_frozen(&g.creature), from_frozen(&inc));
+        assert_eq!(from_frozen(&inc).len(), 1);
+    }
+
+    /// Issue #176: the gate refuses a frozen neuron whose squash or type moved.
+    #[test]
+    fn the_gate_refuses_a_changed_frozen_neuron_and_a_retargeted_synapse() {
+        let mut before = freeze(min_clamped_if_creature(4), &["clamp-0"], |_| false);
+        sort_synapses_canonically(&mut before);
+        assert_eq!(gate_candidate(&before, &before.clone()), Ok(()), "control");
+
+        let mut squash = before.clone();
+        squash.neurons[1].squash = Some("MAXIMUM".into());
+        assert_eq!(
+            gate_candidate(&before, &squash),
+            Err(GraftError::Frozen(FrozenTopologyError::NeuronChanged {
+                uuid: "clamp-0".into()
+            }))
+        );
+
+        let mut kind = before.clone();
+        kind.neurons[1].neuron_type = "output".into();
+        assert_eq!(
+            gate_candidate(&before, &kind),
+            Err(GraftError::Frozen(FrozenTopologyError::NeuronChanged {
+                uuid: "clamp-0".into()
+            }))
+        );
+
+        let mut moved = before.clone();
+        let i = moved
+            .synapses
+            .iter()
+            .position(|s| s.from_uuid == "body-if" && s.to_uuid == "clamp-0")
+            .unwrap();
+        moved.synapses[i].to_uuid = "output-0".into();
+        let err = gate_candidate(&before, &moved).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                GraftError::Frozen(FrozenTopologyError::SynapseRemoved { from_uuid, to_uuid, .. })
+                    if from_uuid == "body-if" && to_uuid == "clamp-0"
+            ),
+            "{err:?}"
+        );
     }
 }

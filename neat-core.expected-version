@@ -146,4 +146,17 @@
 # v0.38.2 with
 # `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 # and `cargo test --workspace --all-features --locked`, which both pass.
-0.38.2
+#
+# 0.38.2 -> 0.40.0 (Issue #176): `scripts/family-pins.sh` took core to v0.43.0
+# and `scripts/hold-core-pin.sh` held it back to v0.40.0, the core Rebase
+# v0.1.27 carries, so `forests/Cargo.toml` and `Cargo.lock` move to neat-core
+# v0.40.0 with Rebase v0.1.27. The 0.39 boundary is core #966 (Issue #964
+# phase 3): it adds `frozen` to `NeuronExport` and `SynapseExport` and the
+# `neat_core::frozen_topology` module. Forests adopts it here: the one
+# candidate gate runs `check_frozen_topology`, and `refit_frozen_synapse`
+# backs the explicit one-value lever. The v0.39.0 and v0.40.0 release notes
+# are automated-release boilerplate with no further detail. Verified against
+# the pinned v0.40.0 with
+# `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+# and `cargo test --workspace --all-features --locked`.
+0.40.0

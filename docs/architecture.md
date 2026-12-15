@@ -93,11 +93,28 @@ Forests changes creature structure, so it gates its own output on
 without anyone noticing it was structurally invalid; the defect only surfaced
 downstream, far from the graft that caused it.
 
-**Where.** `graft::graft_patch` is the single funnel every new creature passes
-through (`graft_patches`, `candidates::generate_candidates` and
-`candidates::generate_combos` all go through it). The call sits after the
-structure is final and before the `Grafted` value is returned, so a violation
-is attributed to the graft that caused it.
+**Where.** `graft::gate_candidate(before, after)` is the one gate every new
+creature passes through. `graft::graft_patch` calls it for structural grafts
+(`graft_patches`, `candidates::generate_candidates` and
+`candidates::generate_combos` all go through it), and the weight-only
+candidates from the leaf refit (`refit::apply`) and the readout share it. The
+call sits after the structure is final and before the candidate is returned,
+so a violation is attributed to the candidate that caused it.
+
+**Frozen marks (Issue #176).** The gate first runs
+`neat_core::check_frozen_topology(before, after)`, so core owns the rule and
+Forests never restates it. It runs ahead of validation so the refusal names
+the frozen mark rather than a downstream symptom, and it rejects only that
+candidate. Grafts walk MINIMUM/MAXIMUM clamps and leave them unchanged; a
+frozen anchor is refused, but a non-frozen IF output still takes the graft
+when its existing synapses are frozen. A frozen shared bias-1 constant is
+never reused; the graft creates its own. The leaf refit leaves a leaf whose
+value synapse is frozen out of the solve, so that weight is unchanged and the
+other leaves still refit. Changing a frozen weight is an explicit act:
+`frozen::frozen_weight_candidates(incumbent, &SynapseKey, values)` returns one
+gated candidate per value through `neat_core::refit_frozen_synapse`, and a
+refused value fails in its own slot (`GraftError::FrozenRefit`). The caller
+supplies the values and scores each candidate; no CLI or run path calls it yet.
 
 **Not on load.** An incumbent is *not* validated when it is read. An
 externally-supplied creature is not this repo's bug to report, and validating
@@ -120,7 +137,8 @@ rejects that candidate; the run continues. It is not an abort, because one bad
 graft says nothing about the other candidates in the cohort and killing the run
 would lose the whole iteration's scorer work. The rejection is never silent:
 
-- `graft_patch` returns `GraftError::Invalid`, carrying the `ValidationFailure`
+- The gate returns `GraftError::Frozen` when a frozen mark would be broken,
+  and `graft_patch` returns `GraftError::Invalid`, carrying the `ValidationFailure`
   class, `reason`, `message` and the offending `neuron_index` / `synapse_index`
   — or `GraftError::DuplicateSynapse` when the rule broken is the duplicate-pair
   one, which the gate applies first so the reason names the pair.
@@ -140,7 +158,9 @@ it afterwards.
 flowchart LR
     P[patch] --> A[assemble on a clone<br/>constants, IF neurons, synapses]
     A --> O[canonical order<br/>constant → hidden → output<br/>synapses by from,to]
-    O --> V[validation gate<br/>no duplicate pairs<br/>+ neat_core::creature_validate]
+    O --> FZ[frozen check<br/>check_frozen_topology]
+    FZ -->|refused| JF[GraftError::Frozen<br/>→ discarded + journal reason]
+    FZ -->|Ok| V[validation gate<br/>no duplicate pairs<br/>+ neat_core::creature_validate]
     V -->|Ok| C[compile_creature]
     C --> S[validate_structural_integrity]
     S --> K[candidate returned]
