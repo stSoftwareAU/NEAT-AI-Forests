@@ -855,6 +855,7 @@ NEAT-AI-Forests/
 │   │   ├── config.rs          # ForestsConfig + validation
 │   │   ├── corpus.rs          # corpus identity + bounded-memory streaming
 │   │   ├── enhancements.rs    # accepted patches filed for Rebase (Rebase#65)
+│   │   ├── frozen.rs          # explicit one-value refit of a frozen synapse (#176)
 │   │   ├── graft.rs           # patch → IF structure on a clone (#7), validated (#39)
 │   │   ├── hidden.rs          # hidden neurons as split sources (#139)
 │   │   ├── histogram.rs       # CPU reference stump search (#5)
