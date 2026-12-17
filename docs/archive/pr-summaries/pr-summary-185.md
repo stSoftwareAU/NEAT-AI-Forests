@@ -111,7 +111,7 @@ the quality gate.
   in commit 8eee2c1 and passes after the swap.
 - **Added assertions:**
   - `forests/src/quantise.rs::an_override_is_validated_and_used_as_given`: `1.5`
-    fails with an error starting `--quantise-factor: ` and containing
+    fails with an error starting with the `--quantise-factor:` prefix and containing
     `at most 1`, and `0.0` fails with an error containing `greater than 0`.
     Every existing assertion is kept.
   - `forests/src/config.rs::defaults_validate_and_bad_values_name_the_flag`: the
@@ -136,8 +136,8 @@ the quality gate.
   squash". It passes after the fix.
 - **Result:** `./quality.sh < /dev/null` passed on commit b4359db, which holds
   every code change. The lib suite ran 317 passed, 0 failed, and all
-  integration binaries passed. Later commits changed only docs and comments.
-  The gate was re-run on the final head before the push.
+  integration binaries passed. Later commits changed only docs and comments,
+  and `./quality.sh` passed again on the final head.
 
 Not done or not checked: Forests #184 (moving the patch types to Rebase's
 shared ones) is separate work and is not in this PR. No live-scorer or GPU
