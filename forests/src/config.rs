@@ -178,8 +178,9 @@ pub struct ForestsConfig {
     /// RNG seed (`None` = drawn).
     pub seed: Option<u64>,
     /// Quantisation factor every new condition is put on (Issue #177).
-    /// `None` = drawn per run from [`neat_core::condition_quantise::CONDITION_QUANTISE_FACTORS`] by the seed;
-    /// there is no unquantised setting.
+    /// `None` = drawn per run from
+    /// [`neat_core::condition_quantise::CONDITION_QUANTISE_FACTORS`] by the
+    /// seed; there is no unquantised setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantise_factor: Option<f64>,
     /// Strict minimum authoritative improvement.
@@ -592,6 +593,14 @@ mod tests {
             ..c.clone()
         };
         assert!(bad.validate().unwrap_err().contains("--screen-sample-rate"));
+        let err = ForestsConfig {
+            quantise_factor: Some(1.5),
+            ..c.clone()
+        }
+        .validate()
+        .unwrap_err();
+        assert!(err.starts_with("--quantise-factor: "), "{err}");
+        assert!(err.contains("at most 1"), "{err}");
         let bad = ForestsConfig {
             max_depth: 4,
             ..c.clone()

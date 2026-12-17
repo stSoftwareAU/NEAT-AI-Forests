@@ -8,12 +8,13 @@
 //! are fitted on is exactly the partition the grafted `IF` computes.
 //!
 //! We do not yet know which factor generalises best, so the factor is an
-//! experiment. Each run draws **one** factor from [`CONDITION_QUANTISE_FACTORS`] with equal
-//! probability, from the run seed on its own salted stream (so it never shifts
-//! the arm draw or candidate generation), and uses it for every condition it
-//! makes. `--quantise-factor` overrides the draw with any factor in `(0, 1]`
-//! for a reproducible experiment; there is no "off" setting, and neither
-//! `--no-random-arms` nor `--enhancements` changes it.
+//! experiment. Each run draws **one** factor from
+//! [`CONDITION_QUANTISE_FACTORS`] with equal probability, from the run seed on
+//! its own salted stream (so it never shifts the arm draw or candidate
+//! generation), and uses it for every condition it makes. `--quantise-factor`
+//! overrides the draw with any factor in `(0, 1]` for a reproducible
+//! experiment; there is no "off" setting, and neither `--no-random-arms` nor
+//! `--enhancements` changes it.
 //!
 //! ## The grid
 //!
@@ -156,8 +157,8 @@ pub fn canonical(factor: f64) -> String {
 }
 
 /// Resolve the run's factor: the override when given, otherwise one draw from
-/// [`CONDITION_QUANTISE_FACTORS`] on the salted seed stream. The draw is taken either way, so an
-/// override shifts nothing else.
+/// [`CONDITION_QUANTISE_FACTORS`] on the salted seed stream. The draw is taken
+/// either way, so an override shifts nothing else.
 pub fn resolve(factor: Option<f64>, seed: u64) -> Result<QuantisePolicy, String> {
     let mut rng = StdRng::seed_from_u64(seed ^ QUANTISE_SEED_SALT);
     let drawn = CONDITION_QUANTISE_FACTORS[rng.random_range(0..CONDITION_QUANTISE_FACTORS.len())];
@@ -449,6 +450,11 @@ mod tests {
             assert!(resolve(Some(bad), 9).is_err(), "{bad} must be refused");
         }
         assert!(resolve(Some(1.0), 9).is_ok());
+        let e = resolve(Some(1.5), 9).unwrap_err();
+        assert!(e.starts_with("--quantise-factor: "), "{e}");
+        assert!(e.contains("at most 1"), "{e}");
+        let e = resolve(Some(0.0), 9).unwrap_err();
+        assert!(e.contains("greater than 0"), "{e}");
     }
 
     #[test]

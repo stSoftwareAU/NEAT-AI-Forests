@@ -149,7 +149,8 @@ pub enum GraftError {
     OutputsNotLast,
     /// NEAT-AI-core refused to compile the result.
     Compile(String),
-    /// The target output neuron is an aggregate (such as MEAN) whose activation
+    /// The target output neuron is an aggregate other than MINIMUM, MAXIMUM or
+    /// IF (none in core today; MEAN was retired in core #977) whose activation
     /// is neither additive in an extra synapse nor linear in the source it
     /// selects, so there is nothing to walk past either (Issue #58).
     UnsupportedOutputSquash(String),
@@ -795,7 +796,8 @@ pub(crate) fn resolve_anchor(
         }
         if squash.is_aggregate() {
             if !matches!(squash, SquashType::Minimum | SquashType::Maximum) {
-                // MEAN divides by a synapse count the graft would change.
+                // Guard for a future core aggregate whose activation the graft would
+                // change (MEAN, retired in core #977, divided by the synapse count).
                 return Err(GraftError::UnsupportedOutputSquash(name.to_string()));
             }
             let mut sources = incumbent
@@ -1838,14 +1840,16 @@ mod tests {
             graft_patch(&min_over_inputs, &patch),
             Err(GraftError::NoGraftAnchor(_))
         ));
-        // An aggregate that is not linear in the branch it selects is refused
-        // outright rather than walked past.
+        // Core retired MEAN (core #977), so a MEAN output is refused as an
+        // unknown squash before the walk.
         let mut mean_out = inc.clone();
         mean_out.neurons[0].squash = Some("MEAN".into());
-        assert!(matches!(
-            graft_patch(&mean_out, &patch),
-            Err(GraftError::UnsupportedOutputSquash(_))
-        ));
+        match graft_patch(&mean_out, &patch) {
+            Err(GraftError::Compile(msg)) => {
+                assert!(msg.contains("MEAN"), "cause names the squash: {msg}")
+            }
+            other => panic!("expected Compile, got {other:?}"),
+        }
     }
 
     /// Issue #68 — one source feeding both branch sums of an `IF` anchor is
