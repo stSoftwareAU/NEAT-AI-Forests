@@ -18,8 +18,9 @@
 //! scorer gate, which takes it only on a strictly higher score.
 //!
 //! An `IF` whose flatten would break a frozen mark (core reports it as
-//! `CorpusIfError::FrozenTopology`, or as a frozen refusal from the cleanup) is
-//! dropped and recorded; the other decided `IF`s are still offered.
+//! `CorpusIfError::FrozenTopology`, from the flatten or the cleanup after it;
+//! the older `CorpusIfError::Cleanup` form is still matched) is dropped and
+//! recorded; the other decided `IF`s are still offered.
 
 use neat_core::{
     CleanupError, CorpusIfError, CreatureExport, SquashType, StaticIfRewrite, SynapseType,
@@ -307,8 +308,7 @@ enum Flat {
 fn flatten_gated(creature: &CreatureExport, decided: &[StaticIfRewrite]) -> Flat {
     let outcome = match flatten_corpus_decided_ifs(creature, decided, false) {
         Ok(o) => o,
-        // Core signals a frozen mark either from the flatten itself or from
-        // the cleanup after it.
+        // Core 0.45.1 reports both as `FrozenTopology`; `Cleanup` is older.
         Err(CorpusIfError::Cleanup(CleanupError::FrozenTopology(e)))
         | Err(CorpusIfError::FrozenTopology(e)) => {
             return Flat::Frozen(e.to_string());

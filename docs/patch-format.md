@@ -196,11 +196,13 @@ on a record where a clamp binds the correction is capped rather than applied —
 the scorer sees that and judges the candidate on it. The walk descends only
 where the choice of source is unambiguous (exactly one source that is neither an
 input nor a constant), refuses any aggregate other than `MINIMUM`, `MAXIMUM` or
-`IF` (none in core today; `MEAN` was retired in core #977 and is refused as an
-unknown squash), refuses a point-wise neuron found *behind* a clamp (residuals
-were never measured in its pre-squash space), and stops after eight aggregates.
+`IF` (none in core today; `MEAN` was retired in core #977 and is no longer a
+squash core knows), refuses a point-wise neuron found *behind* a clamp
+(residuals were never measured in its pre-squash space), and stops after eight
+aggregates.
 Each refusal is a `GraftError::NoGraftAnchor` or `UnsupportedOutputSquash`
-naming what it found.
+naming what it found; a squash core does not know, such as `MEAN`, is a
+`GraftError::Compile` naming it.
 
 This is what the production champion needs: the fleet wrapped the `IF` body that
 every earlier graft attached to in two `MINIMUM` clamps, which refused every
