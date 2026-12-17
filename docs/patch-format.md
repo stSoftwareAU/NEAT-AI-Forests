@@ -1,5 +1,9 @@
 # Patch format and `IF` graft
 
+The format is defined once, in NEAT-AI-Rebase's `neat_ai_rebase::patch`, which
+Forests re-exports as `neat_ai_forests::patch`. A patch Forests writes is the
+patch Rebase reads, byte for byte, with the same id (Issue #184).
+
 ## Patch JSON (version 1)
 
 ```json

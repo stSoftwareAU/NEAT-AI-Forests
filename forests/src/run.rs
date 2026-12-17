@@ -584,7 +584,7 @@ pub fn run_forests(
         // that is a hidden neuron behind the clamps, not the output itself; an
         // output nothing can be grafted onto is worth saying before a whole
         // iteration of search is spent finding candidates that cannot be used.
-        match crate::graft::graft_anchor(&state.incumbent.creature, output) {
+        match neat_ai_rebase::forest::graft_anchor(&state.incumbent.creature, output) {
             Ok((uuid, gain)) if gain != 1.0 => log::detail(&format!(
                 "corrections enter at `{uuid}` behind the output's clamps (gain {gain:.6})"
             )),
@@ -866,7 +866,7 @@ pub fn run_forests(
             // NEAT-AI-Rebase can replay: `--refine-leaves` and
             // `--hidden-features` are refused there, and the shared cache must
             // not bring their patches in by the back door, where Rebase would
-            // mirror them under another id and fail the bundle.
+            // refuse them and fail the bundle.
             let replayable =
                 crate::learnings::replayable(&known, &state.incumbent.creature, cfg.enhancements);
             let chosen = crate::learnings::choose(

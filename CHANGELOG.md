@@ -29,6 +29,17 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **Forests uses NEAT-AI-Rebase's patch types and graft helpers (Issue #184).**
+  `patch` and `quantise` now re-export Rebase's `neat_ai_rebase::patch` types
+  (`Patch`, `Node`, `Condition`, `Term`, `Provenance`, `Attach`, `BranchRole`,
+  the version constants, `FactorSource` and `QuantiseProvenance`), and `graft`
+  uses Rebase's `allocate_ones`, `with_constants`, `resolve_anchor` and
+  `graft_anchor`, mapping Rebase's walk errors onto the same `GraftError`
+  variants as before. `to_rebase_patch` and its JSON round trip are gone:
+  accepted patches go straight into Rebase's `PatchLog`. The patch JSON and
+  ids are unchanged (pinned by `forests/tests/patch_wire_form.rs`).
+  `GraftConstants` now comes from Rebase; its `--graft-constants` values and
+  JSON spelling are unchanged.
 - **Quantised conditions use neat-core's shared grid convention (Issue #185).**
   The factor list, scheme, factor validation and rounding now come from
   `neat_core::condition_quantise`. Forests keeps its seeded draw,

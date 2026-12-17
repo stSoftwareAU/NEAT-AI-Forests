@@ -88,31 +88,9 @@ pub enum RowSampling {
     ResidualWeighted,
 }
 
-/// Which bias-1 constants a graft's `IF` nodes hang off (Issue #56).
-///
-/// A graft needs three distinct bias-1 constants — one per synapse role — so a
-/// node's condition, positive and negative edges read three different neurons.
-/// The question is who owns them. The two policies are numerically identical:
-/// every constant holds the same `1.0` and every threshold and leaf is the same
-/// synapse weight either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, clap::ValueEnum)]
-#[serde(rename_all = "kebab-case")]
-pub enum GraftConstants {
-    /// One set of three shared by every patch on the creature — reused from the
-    /// incumbent's own bias-1 constants where it has them, else created once as
-    /// `forest-one-a/b/c` (#43). **The default**: it adds no neurons after the
-    /// first graft, at the price of putting every grafted node on the creature
-    /// behind the same three neurons.
-    #[default]
-    Shared,
-    /// Three constants **per patch**, named for it (`forest-<patch id>-one-c`
-    /// / `-one-p` / `-one-n`). A patch's `IF` nodes then only depend on
-    /// constants that patch introduced, so an external pruner that removes one
-    /// damages that patch and nothing else. Costs three extra constant neurons
-    /// per patch. Opt-in, for measuring whether a creature built this way
-    /// survives the fleet better (Issue #56).
-    PerPatch,
-}
+/// Which bias-1 constants a graft's `IF` nodes hang off (Issue #56); defined
+/// once in Rebase (Issue #184).
+pub use neat_ai_rebase::forest::GraftConstants;
 
 /// Feature subset selection per search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, clap::ValueEnum)]

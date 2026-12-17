@@ -44,7 +44,8 @@
 //! walks past the clamp onto the single source it selects, keeping a running
 //! `gain` of the weights it passes, and attaches there instead (Issue #58).
 //! The outward edge carries `1 / gain` so the patch's leaves stay in the
-//! output space the residuals were measured in; [`graft_anchor`] reports it.
+//! output space the residuals were measured in;
+//! [`neat_ai_rebase::forest::graft_anchor`] reports it.
 //!
 //! Who owns the three constants is [`GraftConstants`]. Shared stays the default
 //! (#43). Opt in to per-patch (Issue #56) and a patch's `IF` nodes depend only
@@ -185,6 +186,18 @@ pub enum GraftError {
     Frozen(neat_core::FrozenTopologyError),
     /// An explicit refit of a frozen synapse refused one value (Issue #176).
     FrozenRefit(neat_core::FrozenRefitError),
+}
+
+impl From<neat_ai_rebase::forest::GraftHelperError> for GraftError {
+    fn from(e: neat_ai_rebase::forest::GraftHelperError) -> Self {
+        use neat_ai_rebase::forest::GraftHelperError as H;
+        match e {
+            H::NoAnchor(why) => Self::NoGraftAnchor(why),
+            H::UnsupportedOutputSquash(s) => Self::UnsupportedOutputSquash(s),
+            H::UnknownSquash { error, .. } => Self::Compile(error),
+            H::NoFreeName(p) => Self::UuidCollision(p),
+        }
+    }
 }
 
 impl fmt::Display for GraftError {
@@ -578,133 +591,6 @@ pub fn check_no_duplicate_synapses(creature: &CreatureExport) -> Result<(), Graf
         .map_err(|e| GraftError::DuplicateSynapse(e.to_string()))
 }
 
-/// `wanted` uuids for bias-1 constants that no neuron in the creature already
-/// carries.
-///
-/// The names depend on who owns the constants:
-///
-/// * [`GraftConstants::Shared`] — `forest-one-a/b/c`, deliberately free of the
-///   patch id so a creature grafted more than once keeps finding and reusing
-///   the same three (#43);
-/// * [`GraftConstants::PerPatch`] — `<prefix>-one-c/p/n`, where `prefix` is
-///   `forest-<patch id>`, so the names belong to the patch that made them and
-///   no later graft can find them (Issue #56).
-///
-/// A creature that already carries one of those names — a constant of some
-/// other bias, a hidden neuron, anything this graft must not repurpose — is
-/// **not** a reason to refuse the graft (Issue #50): the taken name is skipped
-/// and the next free one (`forest-one-a2`, `forest-<id>-one-c2`, …) is used
-/// instead. Refusing would have made every later graft on that creature fail as
-/// well. A skipped name shifts the remaining roles onto the following letters,
-/// which is cosmetic — all three neurons are the same bias-1 constant.
-fn free_one_names(
-    existing: &HashSet<&str>,
-    wanted: usize,
-    mode: GraftConstants,
-    prefix: &str,
-) -> Result<Vec<String>, GraftError> {
-    let letters = match mode {
-        GraftConstants::Shared => ['a', 'b', 'c'],
-        GraftConstants::PerPatch => ['c', 'p', 'n'],
-    };
-    let mut out: Vec<String> = Vec::with_capacity(wanted);
-    // Every round offers three fresh names, so `existing.len() / 3 + 1` rounds
-    // already exhaust the names in use; the bound just keeps the loop finite.
-    for round in 0..=existing.len() + 1 {
-        if out.len() == wanted {
-            break;
-        }
-        for letter in letters {
-            let base = match mode {
-                GraftConstants::Shared => format!("forest-one-{letter}"),
-                GraftConstants::PerPatch => format!("{prefix}-one-{letter}"),
-            };
-            let name = match round {
-                0 => base,
-                r => format!("{base}{}", r + 1),
-            };
-            if out.len() < wanted && !existing.contains(name.as_str()) {
-                out.push(name);
-            }
-        }
-    }
-    if out.len() < wanted {
-        // Unreachable for any finite creature; fail closed rather than emit a
-        // creature with two neurons under one uuid.
-        return Err(GraftError::UuidCollision(format!("{prefix}-one-*")));
-    }
-    Ok(out)
-}
-
-/// Pick the three bias-1 constants this graft's `IF` nodes will read, plus the
-/// constant neurons that have to be created for them (Issue #56).
-///
-/// * [`GraftConstants::Shared`] (the default) reuses up to three of the
-///   incumbent's own bias-1 constants — including the ones an earlier graft
-///   created — and only creates the remainder (#43). Cheaper in neurons; every
-///   grafted node on the creature ends up hanging off the same three.
-/// * [`GraftConstants::PerPatch`] creates all three, named for the patch.
-///   Nothing pre-existing is reused, so a pruner that deletes one of them can
-///   only break the `IF` nodes this patch added.
-///
-/// Constants are never mutated: a reused one keeps its bias and its inward
-/// (none) and outward edges. Evolution tunes the synapse weights. A frozen
-/// constant is never reused, as that would add a synapse onto it (Issue #176).
-#[allow(clippy::needless_update)]
-fn allocate_ones(
-    incumbent: &CreatureExport,
-    existing: &HashSet<&str>,
-    prefix: &str,
-    mode: GraftConstants,
-) -> Result<(Vec<String>, Vec<NeuronExport>), GraftError> {
-    let mut ones: Vec<String> = match mode {
-        GraftConstants::PerPatch => Vec::new(),
-        GraftConstants::Shared => incumbent
-            .neurons
-            .iter()
-            .filter(|n| {
-                n.neuron_type == "constant" && n.bias == 1.0 && n.squash.is_none() && !n.is_frozen()
-            })
-            .map(|n| n.uuid.clone())
-            .take(3)
-            .collect(),
-    };
-    let mut new_constants = Vec::with_capacity(3 - ones.len());
-    for name in free_one_names(existing, 3 - ones.len(), mode, prefix)? {
-        new_constants.push(NeuronExport {
-            id: None,
-            neuron_type: "constant".into(),
-            uuid: name.clone(),
-            bias: 1.0,
-            squash: None,
-            ..Default::default()
-        });
-        ones.push(name);
-    }
-    Ok((ones, new_constants))
-}
-
-/// Clone `incumbent` with `constants` listed ahead of its first non-constant
-/// neuron, which is where `creature_validate` rule 11 requires them.
-///
-/// `first_output` is the index of the incumbent's first output neuron, so a
-/// creature made entirely of constants and outputs still lands them correctly.
-fn with_constants(
-    incumbent: &CreatureExport,
-    constants: Vec<NeuronExport>,
-    first_output: usize,
-) -> CreatureExport {
-    let first_hidden = incumbent.neurons[..first_output]
-        .iter()
-        .position(|n| n.neuron_type != "constant")
-        .unwrap_or(first_output);
-    let mut creature = incumbent.clone();
-    creature
-        .neurons
-        .splice(first_hidden..first_hidden, constants);
-    creature
-}
-
 /// `uuid` and every neuron reachable from it along synapses.
 fn downstream_of<'a>(creature: &'a CreatureExport, uuid: &str) -> HashSet<&'a str> {
     let mut outward: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -729,120 +615,9 @@ fn downstream_of<'a>(creature: &'a CreatureExport, uuid: &str) -> HashSet<&'a st
     out
 }
 
-/// How far past aggregate neurons the anchor walk descends (Issue #58).
-///
-/// The production chain is two clamps deep; the bound only stops a
-/// pathological creature from being walked forever.
-const MAX_ANCHOR_DEPTH: usize = 8;
-
-/// Where a correction can enter the creature, and what it is worth at the
-/// output once it does.
-pub(crate) struct Anchor {
-    /// Neuron the patch root's outward edge attaches to.
-    pub(crate) uuid: String,
-    /// `d(output) / d(anchor activation)` along the branch walked — the
-    /// product of the synapse weights passed on the way down. The root's
-    /// outward edge carries `1 / gain`, so a correction of `c` moves the
-    /// output by `c` on every record whose value flows down that branch.
-    pub(crate) gain: f64,
-    /// The anchor's squash, already parsed.
-    pub(crate) squash: SquashType,
-}
-
-/// Find the neuron a correction for `output_uuid` can be added to.
-///
-/// A point-wise output takes it in its pre-squash sum and an `IF` output takes
-/// it on both branches — both are the output neuron itself, and that is where
-/// the walk stops for the creatures Forests has always handled.
-///
-/// A `MINIMUM` or `MAXIMUM` output is different: its value is one weighted
-/// source (plus bias), so an extra synapse does not add to it, it competes
-/// with it. But that same shape makes it *linear in the source it selects* —
-/// add `c` to that source and the neuron moves by `w · c` whenever that source
-/// is the one selected. So the walk steps past the clamp onto the source and
-/// keeps the weight, repeating until it reaches a neuron a correction can be
-/// added to. The production champion is exactly this: the fleet wrapped the
-/// `IF` body every earlier graft attached to in two `MINIMUM` clamps, and
-/// 97.8 % of records still reach the body (measured on the production corpus).
-///
-/// Which source a clamp selects varies per record, so the walk descends only
-/// where the choice is unambiguous — exactly one source that is neither an
-/// input nor a constant — and fails closed otherwise. Nothing pre-existing is
-/// ever rewritten: the clamps stay, and on a record where a clamp binds the
-/// correction is simply capped, which the scorer sees.
-pub(crate) fn resolve_anchor(
-    incumbent: &CreatureExport,
-    output_uuid: &str,
-) -> Result<Anchor, GraftError> {
-    let by_uuid: HashMap<&str, &NeuronExport> = incumbent
-        .neurons
-        .iter()
-        .map(|n| (n.uuid.as_str(), n))
-        .collect();
-    let mut uuid = output_uuid.to_string();
-    let mut gain = 1.0f64;
-    for depth in 0..=MAX_ANCHOR_DEPTH {
-        let neuron = by_uuid
-            .get(uuid.as_str())
-            .ok_or_else(|| GraftError::NoGraftAnchor(format!("`{uuid}` names no neuron")))?;
-        let name = neuron.squash.as_deref().unwrap_or("IDENTITY");
-        let squash =
-            neat_core::parse_squash_name(name).map_err(|e| GraftError::Compile(e.to_string()))?;
-        // An `IF` takes the correction on both of its branches, and an
-        // IDENTITY takes it in a sum it does not squash — either is additive
-        // wherever it sits.
-        if squash == SquashType::If || squash == SquashType::Identity {
-            return Ok(Anchor { uuid, gain, squash });
-        }
-        if squash.is_aggregate() {
-            if !matches!(squash, SquashType::Minimum | SquashType::Maximum) {
-                // Guard for a future core aggregate whose activation the graft would
-                // change (MEAN, retired in core #977, divided by the synapse count).
-                return Err(GraftError::UnsupportedOutputSquash(name.to_string()));
-            }
-            let mut sources = incumbent
-                .synapses
-                .iter()
-                .filter(|s| s.to_uuid == uuid)
-                .filter(|s| {
-                    by_uuid
-                        .get(s.from_uuid.as_str())
-                        .is_some_and(|n| n.neuron_type != "constant")
-                });
-            let Some(step) = sources.next() else {
-                return Err(GraftError::NoGraftAnchor(format!(
-                    "`{uuid}` (`{name}`) selects between inputs and constants only"
-                )));
-            };
-            if sources.next().is_some() {
-                return Err(GraftError::NoGraftAnchor(format!(
-                    "`{uuid}` (`{name}`) selects between two or more neurons; no one branch carries the correction"
-                )));
-            }
-            gain *= step.weight;
-            if !gain.is_finite() || gain == 0.0 {
-                return Err(GraftError::NoGraftAnchor(format!(
-                    "the gain through `{uuid}` is {gain}"
-                )));
-            }
-            uuid = step.from_uuid.clone();
-            continue;
-        }
-        // A point-wise squash at the output is the case Forests started with:
-        // the residuals are already measured in that neuron's pre-squash space
-        // (see `residuals::record_residuals`), so the correction is additive
-        // there. Behind a clamp that space was never measured, so refuse.
-        if depth == 0 {
-            return Ok(Anchor { uuid, gain, squash });
-        }
-        return Err(GraftError::NoGraftAnchor(format!(
-            "`{uuid}` behind the clamp squashes with `{name}`; a correction added there is not additive at the output"
-        )));
-    }
-    Err(GraftError::NoGraftAnchor(format!(
-        "more than {MAX_ANCHOR_DEPTH} aggregates stand between `{output_uuid}` and anything a correction can be added to"
-    )))
-}
+/// The anchor walk (Issue #58) lives in Rebase (Issue #184); re-exported for
+/// the sibling modules that resolve a graft anchor.
+pub(crate) use neat_ai_rebase::forest::resolve_anchor;
 
 /// The uuid of `incumbent`'s output neuron `output`, checking that the output
 /// neurons are the trailing entries of `neurons` — the layout every index in
@@ -865,25 +640,6 @@ pub(crate) fn output_uuid(incumbent: &CreatureExport, output: usize) -> Result<S
     Ok(incumbent.neurons[n - incumbent.output + output]
         .uuid
         .clone())
-}
-
-/// The neuron a graft on `output` would attach its correction to, and the gain
-/// from there to the output (Issue #58).
-///
-/// The same walk [`graft_patch`] performs, exposed so a run can report where
-/// its corrections are landing — on a clamped champion that is a hidden neuron,
-/// not the output.
-///
-/// # Errors
-///
-/// Returns the [`GraftError`] the walk fails with; grafting would fail the same
-/// way.
-pub fn graft_anchor(
-    incumbent: &CreatureExport,
-    output: usize,
-) -> Result<(String, f64), GraftError> {
-    let anchor = resolve_anchor(incumbent, &output_uuid(incumbent, output)?)?;
-    Ok((anchor.uuid, anchor.gain))
 }
 
 /// How a graft is shaped, beyond the patch itself.
@@ -989,13 +745,12 @@ pub fn graft_patch_options(
     // the outward edge carries `1 / gain` and the patch's leaves stay in the
     // output space the residuals were measured in.
     let edge = 1.0 / gain;
-    let n = incumbent.neurons.len();
-    let first_output = n - incumbent.output;
     let existing: HashSet<&str> = incumbent.neurons.iter().map(|x| x.uuid.as_str()).collect();
     let prefix = format!("forest-{}", patch.id());
     // The three bias-1 constants this patch's `IF` nodes read — shared across
     // the creature by default, per patch under `--graft-constants per-patch`.
-    let (ones, new_constants) = allocate_ones(incumbent, &existing, &prefix, constants)?;
+    let (ones, new_constants) =
+        neat_ai_rebase::forest::allocate_ones(incumbent, &existing, &prefix, constants)?;
     let mut em = Emitter {
         prefix,
         ones: RoleOnes {
@@ -1088,7 +843,7 @@ pub fn graft_patch_options(
         .collect();
     // New constants go in front of the first non-constant neuron:
     // `creature_validate` rule 11 rejects a constant that follows a hidden one.
-    let base = with_constants(incumbent, new_constants, first_output);
+    let base = neat_ai_rebase::forest::with_constants(incumbent, new_constants);
     // NEAT-AI-core builds every shape (Issue #48): the post-order batch in one
     // all-or-nothing graft — a child carries no outward edge of its own, the
     // parent that reads it supplies one — and then the relay, whose source is
@@ -1822,10 +1577,11 @@ mod tests {
     /// there, so a run can say which neuron it is grafting onto.
     #[test]
     fn the_anchor_walk_reports_the_neuron_and_the_gain() {
-        let (uuid, gain) = graft_anchor(&min_clamped_if_creature(4), 0).unwrap();
+        let (uuid, gain) =
+            neat_ai_rebase::forest::graft_anchor(&min_clamped_if_creature(4), 0).unwrap();
         assert_eq!(uuid, "body-if");
         assert!((gain - 0.5).abs() < 1e-12, "gain {gain}");
-        let (uuid, gain) = graft_anchor(&if_output_creature(3), 0).unwrap();
+        let (uuid, gain) = neat_ai_rebase::forest::graft_anchor(&if_output_creature(3), 0).unwrap();
         assert_eq!((uuid.as_str(), gain), ("output-0", 1.0));
     }
 
@@ -2434,11 +2190,7 @@ mod tests {
     /// Those three constants spliced ahead of `inc`'s first non-constant
     /// neuron — the base every canonical-emission oracle below starts from.
     fn base_with_ones(inc: &CreatureExport, names: &[String; 3]) -> CreatureExport {
-        with_constants(
-            inc,
-            names.iter().map(|u| one(u)).collect(),
-            inc.neurons.len() - inc.output,
-        )
+        neat_ai_rebase::forest::with_constants(inc, names.iter().map(|u| one(u)).collect())
     }
 
     /// Issue #42 — a lone split entering a point-wise output is *built by*
