@@ -8,7 +8,7 @@
 //! are fitted on is exactly the partition the grafted `IF` computes.
 //!
 //! We do not yet know which factor generalises best, so the factor is an
-//! experiment. Each run draws **one** factor from [`FACTORS`] with equal
+//! experiment. Each run draws **one** factor from [`CONDITION_QUANTISE_FACTORS`] with equal
 //! probability, from the run seed on its own salted stream (so it never shifts
 //! the arm draw or candidate generation), and uses it for every condition it
 //! makes. `--quantise-factor` overrides the draw with any factor in `(0, 1]`
@@ -16,6 +16,11 @@
 //! `--no-random-arms` nor `--enhancements` changes it.
 //!
 //! ## The grid
+//!
+//! The grid convention (factor list, scheme name, factor validation and the
+//! rounding rule) is neat-core's `condition_quantise`. Forests keeps its own
+//! policy: the seeded draw, `--quantise-factor`, which conditions it creates,
+//! and the `f32` storage.
 //!
 //! The grid is anchored at zero: the points are `k · factor` for integer `k`,
 //! computed in `f64` and stored as the exact `f32` the creature carries
@@ -50,19 +55,16 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 
-use crate::patch::{Condition, Node, Patch};
+use neat_core::condition_quantise::{
+    CONDITION_QUANTISE_FACTORS, CONDITION_QUANTISE_SCHEME, round_to_condition_grid,
+    validate_condition_factor,
+};
 
-/// The factors a run draws from, with equal probability. The single central
-/// list: there is deliberately no zero (unquantised) arm.
-pub const FACTORS: [f64; 4] = [0.01, 0.025, 0.05, 0.10];
+use crate::patch::{Condition, Node, Patch};
 
 /// Neuron tag on every condition neuron a run adds, and creature-level tag on
 /// an accepted creature (the last run's factor).
 pub const QUANTISE_TAG: &str = "forests-quantise-factor";
-
-/// Quantisation scheme and its version: a zero-anchored grid applied before
-/// binning, split search and leaf fitting.
-pub const SCHEME: &str = "grid-v1";
 
 /// Salt on the run seed for the factor draw.
 const QUANTISE_SEED_SALT: u64 = 0x9a71_5e17_177f_ac70;
@@ -71,7 +73,7 @@ const QUANTISE_SEED_SALT: u64 = 0x9a71_5e17_177f_ac70;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum FactorSource {
-    /// Drawn from [`FACTORS`] by the run seed.
+    /// Drawn from [`CONDITION_QUANTISE_FACTORS`] by the run seed.
     Drawn,
     /// Given with `--quantise-factor`.
     Set,
@@ -103,7 +105,7 @@ pub struct QuantisePolicy {
 pub struct QuantiseProvenance {
     /// The factor.
     pub factor: f64,
-    /// [`SCHEME`] at the time.
+    /// [`CONDITION_QUANTISE_SCHEME`] at the time.
     pub scheme: String,
     /// How the run decided the factor.
     pub source: FactorSource,
@@ -139,7 +141,7 @@ impl QuantisePolicy {
     pub fn provenance(&self, run_seed: u64, corpus: &str) -> QuantiseProvenance {
         QuantiseProvenance {
             factor: self.factor,
-            scheme: SCHEME.into(),
+            scheme: CONDITION_QUANTISE_SCHEME.into(),
             source: self.source,
             run_seed,
             corpus: corpus.into(),
@@ -153,26 +155,15 @@ pub fn canonical(factor: f64) -> String {
     format!("{factor}")
 }
 
-/// Check an explicit factor: finite and in `(0, 1]`.
-pub fn validate_factor(factor: f64) -> Result<(), String> {
-    if factor.is_finite() && factor > 0.0 && factor <= 1.0 {
-        Ok(())
-    } else {
-        Err(format!(
-            "--quantise-factor must be a positive factor no larger than 1, not {factor}"
-        ))
-    }
-}
-
 /// Resolve the run's factor: the override when given, otherwise one draw from
-/// [`FACTORS`] on the salted seed stream. The draw is taken either way, so an
+/// [`CONDITION_QUANTISE_FACTORS`] on the salted seed stream. The draw is taken either way, so an
 /// override shifts nothing else.
 pub fn resolve(factor: Option<f64>, seed: u64) -> Result<QuantisePolicy, String> {
     let mut rng = StdRng::seed_from_u64(seed ^ QUANTISE_SEED_SALT);
-    let drawn = FACTORS[rng.random_range(0..FACTORS.len())];
+    let drawn = CONDITION_QUANTISE_FACTORS[rng.random_range(0..CONDITION_QUANTISE_FACTORS.len())];
     match factor {
         Some(f) => {
-            validate_factor(f)?;
+            validate_condition_factor(f).map_err(|e| format!("--quantise-factor: {e}"))?;
             Ok(QuantisePolicy {
                 factor: f,
                 source: FactorSource::Set,
@@ -233,17 +224,18 @@ pub fn grid_below(x: f32, factor: f64) -> f32 {
     grid_point(k, factor)
 }
 
-/// The nearest grid point to `x` (ties away from zero).
-pub fn round_to_grid(x: f32, factor: f64) -> f32 {
-    if !x.is_finite() || beyond_grid(x, factor) {
-        return x;
-    }
-    grid_point((f64::from(x) / factor).round() as i64, factor)
+/// Core's nearest grid point ([`round_to_condition_grid`]) as the `f32` a
+/// condition carries.
+fn snap(x: f32, factor: f64) -> f32 {
+    round_to_condition_grid(f64::from(x), factor) as f32
 }
 
-/// Whether `x` is exactly a grid point.
-pub fn on_grid(x: f32, factor: f64) -> bool {
-    x.is_finite() && round_to_grid(x, factor) == x
+/// Whether a stored `f32` is exactly core's grid point cast to `f32`. Core's
+/// [`on_condition_grid`](neat_core::condition_quantise::on_condition_grid)
+/// tolerance is for `f64`; an `f32` grid point can sit further than that from
+/// core's `f64` point (`0.35f32`), so an `f32` is checked exactly.
+pub fn on_f32_grid(x: f32, factor: f64) -> bool {
+    x.is_finite() && snap(x, factor) == x
 }
 
 /// The grid points offered for one feature, from its quantile edges: each
@@ -275,7 +267,7 @@ pub fn quantise_hyperplane(weights: &[f32], factor: f64) -> Option<Vec<(usize, f
     let kept: Vec<(usize, f32)> = weights
         .iter()
         .enumerate()
-        .map(|(i, &w)| (i, round_to_grid(w / scale, factor)))
+        .map(|(i, &w)| (i, snap(w / scale, factor)))
         .filter(|&(_, w)| w != 0.0)
         .collect();
     (kept.len() >= 2).then_some(kept)
@@ -285,14 +277,14 @@ pub fn quantise_hyperplane(weights: &[f32], factor: f64) -> Option<Vec<(usize, f
 /// (input or hidden neuron) needs its threshold on the grid; any other
 /// condition needs every coefficient non-zero and on the grid as well.
 pub fn condition_on_grid(condition: &Condition, factor: f64) -> bool {
-    if !on_grid(condition.threshold, factor) || condition.terms.is_empty() {
+    if !on_f32_grid(condition.threshold, factor) || condition.terms.is_empty() {
         return false;
     }
     let unit = condition.terms.len() == 1 && condition.terms[0].weight == 1.0;
     unit || condition
         .terms
         .iter()
-        .all(|t| t.weight != 0.0 && on_grid(t.weight, factor))
+        .all(|t| t.weight != 0.0 && on_f32_grid(t.weight, factor))
 }
 
 fn first_off_grid(node: &Node, factor: f64) -> Option<&Condition> {
@@ -330,7 +322,7 @@ pub fn check_patch(patch: &Patch) -> Result<(), String> {
             "unquantised condition: the patch records no quantisation factor (Issue #177)".into(),
         );
     };
-    if validate_factor(q.factor).is_err() {
+    if validate_condition_factor(q.factor).is_err() {
         return Err(format!(
             "unquantised condition: recorded factor {} is not a valid factor (Issue #177)",
             q.factor
@@ -406,10 +398,15 @@ mod tests {
         let drawn: std::collections::BTreeSet<String> = (0..256)
             .map(|s| canonical(resolve(None, s).unwrap().factor))
             .collect();
-        let all: std::collections::BTreeSet<String> =
-            FACTORS.iter().map(|&f| canonical(f)).collect();
+        let all: std::collections::BTreeSet<String> = CONDITION_QUANTISE_FACTORS
+            .iter()
+            .map(|&f| canonical(f))
+            .collect();
         assert_eq!(drawn, all, "all four factors are reachable");
-        assert!(FACTORS.iter().all(|&f| f > 0.0), "no zero arm");
+        assert!(
+            CONDITION_QUANTISE_FACTORS.iter().all(|&f| f > 0.0),
+            "no zero arm"
+        );
         for s in 0..64 {
             assert_eq!(resolve(None, s).unwrap().source, FactorSource::Drawn);
         }
@@ -456,15 +453,15 @@ mod tests {
 
     #[test]
     fn grid_points_are_anchored_at_zero_and_stable() {
-        for &f in &FACTORS {
+        for &f in &CONDITION_QUANTISE_FACTORS {
             assert_eq!(grid_point(0, f), 0.0);
             assert!(grid_point(0, f).is_sign_positive());
             for k in -150..150 {
                 let g = grid_point(k, f);
-                assert!(on_grid(g, f), "{g} on the {f} grid");
+                assert!(on_f32_grid(g, f), "{g} on the {f} grid");
                 assert_eq!(ceil_to_grid(g, f), g, "a grid point is its own ceiling");
                 assert!(grid_below(g, f) < g);
-                assert!(on_grid(grid_below(g, f), f));
+                assert!(on_f32_grid(grid_below(g, f), f));
             }
         }
         assert_eq!(grid_point(-3, 0.025), -0.075f64 as f32);
@@ -493,19 +490,19 @@ mod tests {
     fn values_beyond_the_grid_resolution_are_their_own_grid_points() {
         for &x in &[1.0e20f32, -3.0e38, f32::MAX] {
             assert_eq!(ceil_to_grid(x, 0.01), x);
-            assert!(on_grid(x, 0.01));
+            assert!(on_f32_grid(x, 0.01));
             let below = grid_below(x, 0.01);
-            assert!(below < x && on_grid(below, 0.01));
+            assert!(below < x && on_f32_grid(below, 0.01));
         }
     }
 
     #[test]
     fn grid_edges_are_on_the_grid_ascending_and_deduplicated() {
         let quantiles = [-0.93, -0.5, -0.49, -0.01, 0.0, 0.004, 0.2, 0.21, 0.9];
-        for &f in &FACTORS {
+        for &f in &CONDITION_QUANTISE_FACTORS {
             let edges = grid_edges(&quantiles, f);
             assert!(edges.windows(2).all(|w| w[0] < w[1]));
-            assert!(edges.iter().all(|&e| on_grid(e, f)));
+            assert!(edges.iter().all(|&e| on_f32_grid(e, f)));
             assert!(edges.len() <= quantiles.len());
         }
         assert_eq!(

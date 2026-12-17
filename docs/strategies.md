@@ -211,7 +211,10 @@ section only says how Forests applies it.
   an explicit factor must be in `(0, 1]`.
 - **A stable grid anchored at zero.** Grid points are whole multiples of the
   factor, in the input's own units (scheme `grid-v1`), so the same factor
-  gives the same grid on every corpus and every run.
+  gives the same grid on every corpus and every run. The factor list, scheme
+  name, factor validation and rounding rule are neat-core's shared
+  `condition_quantise` convention (Issue #185), the same one NEAT-AI-Lamarck
+  uses.
 - **Applied before the search, not after it.** The bin cache's quantile edges
   are moved up to the grid point that closes their cell before any histogram
   is built, so every split the search can score is already a grid threshold

@@ -378,6 +378,6 @@ mod tests {
             panic!()
         };
         assert_eq!(condition.terms.len(), 2);
-        assert!(crate::quantise::on_grid(condition.threshold, 0.1));
+        assert!(crate::quantise::on_f32_grid(condition.threshold, 0.1));
     }
 }

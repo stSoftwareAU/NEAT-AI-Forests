@@ -29,6 +29,12 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **Quantised conditions use neat-core's shared grid convention (Issue #185).**
+  The factor list, scheme, factor validation and rounding now come from
+  `neat_core::condition_quantise`. Forests keeps its seeded draw,
+  `--quantise-factor` and the `f32` exact on-grid check. The pins move to
+  neat-core v0.45.1 and Rebase v0.1.28. The `--quantise-factor` error text now
+  uses core's wording after the flag name.
 - **The readout holds frozen weights instead of refusing the step (Issue #182).**
   Every readout fit (the chain refit, the pairs, one-sided, clamp and taken
   steps, each with its second chain refit) holds a `frozen` synapse at its

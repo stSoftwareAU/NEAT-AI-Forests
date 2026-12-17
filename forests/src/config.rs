@@ -178,7 +178,7 @@ pub struct ForestsConfig {
     /// RNG seed (`None` = drawn).
     pub seed: Option<u64>,
     /// Quantisation factor every new condition is put on (Issue #177).
-    /// `None` = drawn per run from [`crate::quantise::FACTORS`] by the seed;
+    /// `None` = drawn per run from [`neat_core::condition_quantise::CONDITION_QUANTISE_FACTORS`] by the seed;
     /// there is no unquantised setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantise_factor: Option<f64>,
@@ -427,7 +427,8 @@ impl ForestsConfig {
     /// Validate cross-field constraints; error messages name the flag.
     pub fn validate(&self) -> Result<(), String> {
         if let Some(f) = self.quantise_factor {
-            crate::quantise::validate_factor(f)?;
+            neat_core::condition_quantise::validate_condition_factor(f)
+                .map_err(|e| format!("--quantise-factor: {e}"))?;
         }
         if self.bins < 2 || self.bins > crate::bins::MAX_BINS {
             return Err(format!("--bins must be in 2..={}", crate::bins::MAX_BINS));

@@ -159,4 +159,9 @@
 # the pinned v0.40.0 with
 # `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 # and `cargo test --workspace --all-features --locked`.
-0.40.0
+#
+# 0.40.0 -> 0.45.1 (Issue #185): the pins move to neat-core v0.45.1 with Rebase
+# v0.1.28 (which carries the same core) so Forests can import core's
+# `condition_quantise` helpers (first released in v0.44.10). No source change
+# was needed for the 0.41-0.45 span beyond the quantise swap.
+0.45.1

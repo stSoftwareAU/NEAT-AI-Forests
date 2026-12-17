@@ -102,7 +102,7 @@ pub struct BinMeta {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GridMeta {
-    /// [`crate::quantise::SCHEME`].
+    /// [`neat_core::condition_quantise::CONDITION_QUANTISE_SCHEME`].
     pub scheme: String,
     /// The factor.
     pub factor: f64,
@@ -202,7 +202,7 @@ impl BinCache {
         let mut meta = self.meta.clone();
         meta.effective_bins = edges.iter().map(|e| (e.len() + 1) as u16).collect();
         meta.grid = Some(GridMeta {
-            scheme: crate::quantise::SCHEME.into(),
+            scheme: neat_core::condition_quantise::CONDITION_QUANTISE_SCHEME.into(),
             factor,
         });
         Ok(Self { meta, edges })
@@ -215,7 +215,7 @@ impl BinCache {
             self.edges
                 .iter()
                 .flatten()
-                .all(|&e| crate::quantise::on_grid(e, g.factor))
+                .all(|&e| crate::quantise::on_f32_grid(e, g.factor))
         })
     }
 
@@ -620,7 +620,7 @@ mod tests {
         };
         let quantile = build_bin_cache(tmp.path(), &cfg, &corpus, &opts).unwrap();
         assert!(!quantile.edges_on_grid());
-        for &factor in &crate::quantise::FACTORS {
+        for &factor in &neat_core::condition_quantise::CONDITION_QUANTISE_FACTORS {
             let grid = quantile.quantised(factor).unwrap();
             assert!(grid.edges_on_grid(), "factor {factor}");
             assert_eq!(grid.meta.grid.as_ref().unwrap().factor, factor);
