@@ -874,7 +874,7 @@ NEAT-AI-Forests/
 │   │   ├── log.rs             # stderr logging
 │   │   ├── meta.rs            # creature tag preservation
 │   │   ├── oblique.rs         # multi-feature linear splits (#14)
-│   │   ├── patch.rs           # portable patch format + evaluator (#7)
+│   │   ├── patch.rs           # re-exports Rebase's patch format (#7, #184)
 │   │   ├── promote.rs         # legacy screen / exact rank + authoritative verification
 │   │   ├── quantise.rs        # per-run quantisation factor, grid, gate, forests-quantise-factor tag (#177)
 │   │   ├── refine.rs          # read trees back + refine their leaves (#140)

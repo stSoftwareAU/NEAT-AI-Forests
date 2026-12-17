@@ -70,25 +70,9 @@ pub const QUANTISE_TAG: &str = "forests-quantise-factor";
 /// Salt on the run seed for the factor draw.
 const QUANTISE_SEED_SALT: u64 = 0x9a71_5e17_177f_ac70;
 
-/// How the run's factor was decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum FactorSource {
-    /// Drawn from [`CONDITION_QUANTISE_FACTORS`] by the run seed.
-    Drawn,
-    /// Given with `--quantise-factor`.
-    Set,
-}
-
-impl FactorSource {
-    /// The word the run tag and logs use for this source.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Drawn => "drawn",
-            Self::Set => "set",
-        }
-    }
-}
+/// The factor's origin and the provenance a condition carries are defined once,
+/// in Rebase's patch format (Issue #184).
+pub use neat_ai_rebase::patch::{FactorSource, QuantiseProvenance};
 
 /// The run's quantisation policy.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -98,43 +82,6 @@ pub struct QuantisePolicy {
     pub factor: f64,
     /// How it was decided.
     pub source: FactorSource,
-}
-
-/// The factor and origin a condition was made under, carried on its patch.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuantiseProvenance {
-    /// The factor.
-    pub factor: f64,
-    /// [`CONDITION_QUANTISE_SCHEME`] at the time.
-    pub scheme: String,
-    /// How the run decided the factor.
-    pub source: FactorSource,
-    /// Seed of the run that made the condition.
-    pub run_seed: u64,
-    /// Identity of the training data the condition was made on.
-    pub corpus: String,
-}
-
-impl QuantiseProvenance {
-    /// The [`QUANTISE_TAG`] value for a condition neuron of patch `patch_id`:
-    /// comma separated `key=value`, e.g.
-    /// `factor=0.025,scheme=grid-v1,source=drawn,seed=7,corpus=ab12,patch=0f3c…`.
-    pub fn neuron_tag(&self, patch_id: &str) -> String {
-        format!("{},patch={patch_id}", self.run_tag())
-    }
-
-    /// The creature-level [`QUANTISE_TAG`] value: the run summary alone.
-    pub fn run_tag(&self) -> String {
-        format!(
-            "factor={},scheme={},source={},seed={},corpus={}",
-            canonical(self.factor),
-            self.scheme,
-            self.source.label(),
-            self.run_seed,
-            self.corpus
-        )
-    }
 }
 
 impl QuantisePolicy {

@@ -41,34 +41,6 @@ pub fn producer() -> String {
     format!("neat-ai-forests/{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// Convert a Forests patch into the Rebase mirror of the same format.
-///
-/// The conversion is a JSON round trip on purpose: the two representations are
-/// the same wire form by contract (`neat_ai_rebase::patch` mirrors
-/// `crate::patch`), so the bytes carry across unchanged — provenance included —
-/// and [`Patch::id`] survives. It is the id the graft names its
-/// `forest-<id>-…` structure with, so an id that moved here would make an
-/// already-grafted patch invisible to Rebase.
-///
-/// # Errors
-///
-/// The serde failure text when the two formats have diverged, which is exactly
-/// the case that must never be papered over.
-pub fn to_rebase_patch(patch: &Patch) -> Result<neat_ai_rebase::patch::Patch, String> {
-    let json =
-        serde_json::to_string(patch).map_err(|e| format!("patch is not serialisable: {e}"))?;
-    let mirrored: neat_ai_rebase::patch::Patch = serde_json::from_str(&json)
-        .map_err(|e| format!("Rebase does not accept this patch format: {e}"))?;
-    if mirrored.id() != patch.id() {
-        return Err(format!(
-            "patch id changed in translation ({} → {}); the graft's `forest-<id>-…` names would not match",
-            patch.id(),
-            mirrored.id()
-        ));
-    }
-    Ok(mirrored)
-}
-
 /// The run's accepted patches, filed for Rebase — or switched off.
 ///
 /// Off is the default and costs nothing: every method is a no-op and no file is
@@ -135,15 +107,10 @@ impl EnhancementLog {
         let Some(log) = self.log.as_mut() else {
             return Ok(0);
         };
-        let result = (|| {
-            let mirrored: Vec<neat_ai_rebase::patch::Patch> = patches
-                .iter()
-                .map(to_rebase_patch)
-                .collect::<Result<_, _>>()?;
-            log.accept_combo(&mirrored, improved_score)
-                .map(<[_]>::len)
-                .map_err(|e| e.to_string())
-        })();
+        let result = log
+            .accept_combo(patches, improved_score)
+            .map(<[_]>::len)
+            .map_err(|e| e.to_string());
         if let Err(e) = &result
             && self.failure.is_none()
         {
@@ -205,21 +172,6 @@ mod tests {
                 notes: vec!["sampled".into()],
             },
         )
-    }
-
-    /// The whole contract in one assertion: the id the bundle carries is the id
-    /// the graft named its structure with. If translation moved it, a champion
-    /// that already carries the patch would not be recognised as carrying it.
-    #[test]
-    fn translation_preserves_the_patch_id_and_its_provenance() {
-        let p = stump(1, 0.02);
-        let mirrored = to_rebase_patch(&p).unwrap();
-        assert_eq!(mirrored.id(), p.id());
-        assert_eq!(mirrored.output, p.output);
-        assert_eq!(mirrored.version, p.version);
-        assert_eq!(mirrored.provenance.strategy, "histogram-stump");
-        assert_eq!(mirrored.provenance.seed, Some(7));
-        assert_eq!(mirrored.provenance.notes, vec!["sampled".to_string()]);
     }
 
     #[test]
