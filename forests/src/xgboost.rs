@@ -234,7 +234,7 @@ pub fn export_matrix(
         "output": output,
         "outputSquash": residuals.meta.output_squashes.get(output),
         "quantiseFactor": factor,
-        "quantiseScheme": crate::quantise::SCHEME,
+        "quantiseScheme": neat_core::condition_quantise::CONDITION_QUANTISE_SCHEME,
         "target": "correction (pre-squash residual; train XGBoost on this column with base_score=0)",
         "createdAtUnix": crate::incumbent::now_unix(),
     });
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn a_raw_value_routes_as_its_exported_grid_value_for_every_factor() {
-        for &factor in &crate::quantise::FACTORS {
+        for &factor in &neat_core::condition_quantise::CONDITION_QUANTISE_FACTORS {
             for &split in &[-0.7f64, -0.05, 0.0, 0.025, 0.3, 0.95] {
                 let dump = parse_dump(&format!(
                     r#"[{{"nodeid":0,"split":"f0","split_condition":{split},"yes":1,"no":2,"missing":1,"children":[{{"nodeid":1,"leaf":-1.0}},{{"nodeid":2,"leaf":1.0}}]}}]"#

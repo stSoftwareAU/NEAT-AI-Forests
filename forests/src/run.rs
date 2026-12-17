@@ -3619,7 +3619,7 @@ pub(crate) mod tests {
         let (seed, q) = header(&r.journal_path);
         let drawn = crate::quantise::resolve(None, seed).unwrap();
         assert_eq!((q.factor, q.source), (drawn.factor, FactorSource::Drawn));
-        assert!(crate::quantise::FACTORS.contains(&q.factor));
+        assert!(neat_core::condition_quantise::CONDITION_QUANTISE_FACTORS.contains(&q.factor));
 
         let published = std::fs::read_to_string(&r.best_path).unwrap();
         let meta = CreatureMeta::from_json(&published);

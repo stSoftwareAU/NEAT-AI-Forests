@@ -17,8 +17,10 @@
 //! every record before it is offered. Acceptance stays the run's full-corpus
 //! scorer gate, which takes it only on a strictly higher score.
 //!
-//! An `IF` whose flatten would break a frozen mark is dropped and recorded; the
-//! other decided `IF`s are still offered.
+//! An `IF` whose flatten would break a frozen mark (core reports it as
+//! `CorpusIfError::FrozenTopology`, from the flatten or the cleanup after it;
+//! the older `CorpusIfError::Cleanup` form is still matched) is dropped and
+//! recorded; the other decided `IF`s are still offered.
 
 use neat_core::{
     CleanupError, CorpusIfError, CreatureExport, SquashType, StaticIfRewrite, SynapseType,
@@ -306,7 +308,9 @@ enum Flat {
 fn flatten_gated(creature: &CreatureExport, decided: &[StaticIfRewrite]) -> Flat {
     let outcome = match flatten_corpus_decided_ifs(creature, decided, false) {
         Ok(o) => o,
-        Err(CorpusIfError::Cleanup(CleanupError::FrozenTopology(e))) => {
+        // Core 0.45.1 reports both as `FrozenTopology`; `Cleanup` is older.
+        Err(CorpusIfError::Cleanup(CleanupError::FrozenTopology(e)))
+        | Err(CorpusIfError::FrozenTopology(e)) => {
             return Flat::Frozen(e.to_string());
         }
         Err(e) => return Flat::Refused(e.to_string()),
