@@ -416,6 +416,35 @@ mod tests {
     }
 
     #[test]
+    fn the_seeded_draw_is_pinned_to_literal_factors() {
+        // This table pins the salted seed draw so moving the factor list to neat-core
+        // (Issue #185) cannot shift which factor a seed gets.
+        let expected: [(u64, f64); 12] = [
+            (0, 0.1),
+            (1, 0.1),
+            (2, 0.025),
+            (3, 0.025),
+            (4, 0.05),
+            (5, 0.025),
+            (6, 0.01),
+            (7, 0.1),
+            (8, 0.025),
+            (9, 0.025),
+            (10, 0.025),
+            (11, 0.025),
+        ];
+        for (seed, factor) in expected {
+            let p = resolve(None, seed).unwrap();
+            assert_eq!(p.factor, factor, "seed {seed} draws {factor}");
+            assert_eq!(
+                p.source,
+                FactorSource::Drawn,
+                "seed {seed} is a drawn factor"
+            );
+        }
+    }
+
+    #[test]
     fn an_override_is_validated_and_used_as_given() {
         let p = resolve(Some(0.2), 9).unwrap();
         assert_eq!((p.factor, p.source), (0.2, FactorSource::Set));
