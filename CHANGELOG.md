@@ -33,13 +33,22 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   `patch` and `quantise` now re-export Rebase's `neat_ai_rebase::patch` types
   (`Patch`, `Node`, `Condition`, `Term`, `Provenance`, `Attach`, `BranchRole`,
   the version constants, `FactorSource` and `QuantiseProvenance`), and `graft`
-  uses Rebase's `allocate_ones`, `with_constants`, `resolve_anchor` and
-  `graft_anchor`, mapping Rebase's walk errors onto the same `GraftError`
-  variants as before. `to_rebase_patch` and its JSON round trip are gone:
-  accepted patches go straight into Rebase's `PatchLog`. The patch JSON and
-  ids are unchanged (pinned by `forests/tests/patch_wire_form.rs`).
-  `GraftConstants` now comes from Rebase; its `--graft-constants` values and
-  JSON spelling are unchanged.
+  uses Rebase's `allocate_ones`, `with_constants` and `resolve_anchor`.
+  Grafting (`graft_patch*`) maps Rebase's anchor-walk and constant-allocation
+  errors onto the same `GraftError` variants as before (`NoGraftAnchor`,
+  `UnsupportedOutputSquash`, `Compile` for an unknown squash, `UuidCollision`).
+  The public `neat_ai_forests::graft::graft_anchor` is removed: callers use
+  `neat_ai_rebase::forest::graft_anchor`, so the run's "output N cannot take a
+  graft" warning, and the anchor errors that `hidden::eligible_sources` and the
+  leaf refit report as text, now carry Rebase's wording rather than
+  `GraftError`'s. `to_rebase_patch` and its JSON round trip are gone: accepted
+  patches go straight into Rebase's `PatchLog`. The patch JSON and ids are
+  unchanged (pinned by `forests/tests/patch_wire_form.rs`). Rebase's `Patch`
+  reads JSON with no `provenance` field as default provenance, where Forests'
+  used to reject it; what Forests writes is unchanged. `GraftConstants` now
+  comes from Rebase: its values and JSON spelling are unchanged, but the
+  per-value `--help` text for `--graft-constants` is now Rebase's shorter
+  wording.
 - **Quantised conditions use neat-core's shared grid convention (Issue #185).**
   The factor list, scheme, factor validation and rounding now come from
   `neat_core::condition_quantise`. Forests keeps its seeded draw,
