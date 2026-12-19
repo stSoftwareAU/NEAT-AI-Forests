@@ -62,6 +62,7 @@ pub mod report;
 pub mod residuals;
 pub mod run;
 pub mod scorer;
+pub(crate) mod select;
 pub mod strategies;
 pub mod tools;
 pub mod tree;

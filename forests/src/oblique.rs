@@ -149,6 +149,13 @@ fn evaluate(
     })
 }
 
+/// Order candidates by gain (descending) and keep the best `k`; equal gains
+/// keep their generation order.
+#[doc(hidden)]
+pub fn rank_by_gain(found: Vec<ObliqueCandidate>, k: usize) -> Vec<ObliqueCandidate> {
+    crate::select::top_k_stable_by(found, k, |a, b| b.gain.total_cmp(&a.gain))
+}
+
 /// Search oblique splits over `sample`. `scales[c]` is the robust scale of
 /// column `c`; `seed_axis` optionally names a column whose axis split is the
 /// starting point.
@@ -201,8 +208,7 @@ pub fn search_oblique(
         }
     }
     // 3. coordinate jitter around the best so far.
-    found.sort_by(|a, b| b.gain.total_cmp(&a.gain));
-    found.truncate(controls.count.max(1));
+    let found = rank_by_gain(found, controls.count.max(1));
     let mut refined = Vec::new();
     for cand in &found {
         let Node::Split { condition, .. } = &cand.root else {
@@ -237,9 +243,7 @@ pub fn search_oblique(
         }
         refined.push(best);
     }
-    refined.sort_by(|a, b| b.gain.total_cmp(&a.gain));
-    refined.truncate(controls.count);
-    refined
+    rank_by_gain(refined, controls.count)
 }
 
 #[cfg(test)]

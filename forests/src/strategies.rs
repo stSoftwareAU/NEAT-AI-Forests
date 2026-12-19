@@ -242,7 +242,7 @@ fn select_features(
         FeatureSelection::ErrorRanked => {
             let bins = set.bins_per_feature(cache);
             let hist = HistogramSet::from_source(&set.source, &bins)?;
-            let mut scored: Vec<(f64, usize)> = hist
+            let scored: Vec<(f64, usize)> = hist
                 .features
                 .iter()
                 .enumerate()
@@ -265,9 +265,7 @@ fn select_features(
                     (explained, f)
                 })
                 .collect();
-            scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-            let mut s: Vec<usize> = scored[..keep].iter().map(|x| x.1).collect();
-            s.sort_unstable();
+            let s = error_ranked_selection(scored, keep);
             set.notes
                 .push(format!("feature-selection=error-ranked {keep}/{all}"));
             s
@@ -275,6 +273,21 @@ fn select_features(
     };
     project_features(set, &selected);
     Ok(())
+}
+
+/// The `keep` best `(score, feature)` pairs by score, ties to the lower
+/// feature index, as feature indices in ascending order. `keep` must not
+/// exceed `scored.len()`.
+#[doc(hidden)]
+pub fn error_ranked_selection(mut scored: Vec<(f64, usize)>, keep: usize) -> Vec<usize> {
+    // Only the kept set matters (the result is in index order), so no prefix
+    // sort is needed; the comparator ends in the index, so it is total.
+    crate::select::keep_best_by(&mut scored, keep, |a, b| {
+        b.0.total_cmp(&a.0).then(a.1.cmp(&b.1))
+    });
+    let mut s: Vec<usize> = scored.into_iter().map(|x| x.1).collect();
+    s.sort_unstable();
+    s
 }
 
 /// Keep only `selected` (indices into the current set-feature space).

@@ -834,3 +834,261 @@ Vulnerability Gather data sampling:      Not affected
 Vulnerability Ghostwrite:                Not affected
 Vulnerability Indirect target selection: Not affected
 ```
+
+## Ranking selection (Issue #190)
+
+Five ranking sites used to sort every candidate and then truncate. Four now
+partition around the cut-off and order only the kept prefix: the error-ranked
+feature selection (`strategies::error_ranked_selection`), the hidden-column cap
+(`hidden::rank_hidden_columns`), the refine leaf cap (`refine::rank_leaves`)
+and the oblique candidate cap (`oblique::rank_by_gain`). The first three use
+unstable selection under a total comparator. The oblique cap keeps a stable
+variant that first pairs every item with its input index, so ties keep their
+push order exactly as the old stable sort did. The fifth site, the linear stump
+cap in `linear::search_linear_stumps`, was tried and is not retained (see
+"Linear stumps: not retained" below). The frozen pre-change code lives in
+`forests/examples/support/ranking_reference.rs`, and the benchmark aborts with
+a non-zero exit if any live output differs from it (floats compared as bits).
+
+Commands (from `forests/`):
+
+```text
+cargo run --release --example ranking_select_bench -- --repeats 5
+cargo run --release --example ranking_workload_bench -- --repeats 5
+```
+
+The base for the workload tables ran the identical `ranking_workload_bench.rs`
+on `origin/Develop` (a4afe53), exported with `git archive` into a separate
+directory (`/tmp/base190`) and built there with
+`CARGO_TARGET_DIR=/tmp/target190-base cargo build --release --example
+ranking_workload_bench`. The head binary is the same file built from the
+checkout. The file uses only public APIs that exist on both sides. The
+operation benchmark compares the live function with the frozen reference inside
+one build, so it needs no second checkout. Each timed sample runs a batch of
+calls (up to 4000 for small pools, 97 at n = 4096) on inputs cloned before the
+timer starts, so clone cost is excluded from both arms; dropping each result is
+inside the timer for both. Old and new samples interleave ABBA, and times below
+are microseconds per call.
+
+Environment: aarch64 (Apple vendor, model name not reported by `lscpu`), 7
+cores (`nproc`; the workload bench prints available parallelism 6), 15.7 GiB
+RAM (`MemTotal` 16505020 kB), `rustc 1.99.1 (58cf8f9c3 2026-10-13)`. This is a
+shared parallel host, so timings are indicative only and nothing gates on them.
+Allocation counts come from a counting global allocator and are exact.
+
+### Operation: old (sort) against new (select)
+
+Synthetic fixed-seed inputs with tied scores (about a third of scores fall on
+four shared levels; UUIDs also repeat). Pool sizes are 4, 8, 64, 512 and 4096 (features 4 to 1024 for the
+error-ranked path). Keep values are 1, about 5%, about 50%, `n - 1`, `n` and,
+where the function truncates rather than slices, `2n`. Median of 5 repeats.
+Allocation and peak deltas are new minus old per call; the peak is bytes above
+the live bytes at call start. The linear stump rows were measured at commit
+1028e57 with `cargo run --release --example ranking_select_bench -- --section
+linear --repeats 5`, before the linear change was reverted. They are a recorded
+experiment: that section and function no longer exist.
+
+| path | rows | speed-up median | min | max | rows below 1.00x | alloc delta | peak delta (B) |
+|---|---|---|---|---|---|---|---|
+| error-ranked features | 23 | 2.42x | 1.11x | 20.60x | 0 | -2 to -1 | -16384 to -8 |
+| hidden columns | 28 | 1.09x | 0.84x | 3.62x | 8 | -1 to 0 | -163840 to 0 |
+| refine leaves | 28 | 1.15x | 0.76x | 11.82x | 10 | -1 to 0 | -32768 to 0 |
+| linear stumps (experiment, not retained) | 28 | 1.03x | 0.46x | 6.74x | 7 | 0 to +2 | 0 to +32768 |
+| oblique candidates | 28 | 1.07x | 0.59x | 2.24x | 8 | 0 to +2 | 0 to +32768 |
+
+Restricted to pools of 64 or more, the median speed-up is 4.05x (error-ranked,
+minimum 2.12x), 1.19x (hidden, minimum 0.84x), 1.63x (leaves, minimum 0.90x),
+1.84x (linear experiment, minimum 1.00x) and 1.15x (oblique, minimum 0.95x). With
+`keep = n` the error-ranked path is 13.97x to 20.60x faster at n of 64 or more
+because nothing needs ordering before the final index sort, while the other
+four (linear included) are 0.95x to 1.43x there.
+
+Every row below 0.90x (all are timings of 0.01 to 0.5 microseconds per call,
+or the single hidden row at 64 candidates):
+
+| path | n | keep | old us | new us | speed-up | new rsd |
+|---|---|---|---|---|---|---|
+| hidden columns | 64 | 63 | 1.603 | 1.912 | 0.84x | 3.1% |
+| refine leaves | 4 | 2 | 0.022 | 0.027 | 0.81x | 6.7% |
+| refine leaves | 4 | 3 | 0.022 | 0.029 | 0.76x | 3.2% |
+| refine leaves | 8 | 4 | 0.050 | 0.063 | 0.79x | 6.7% |
+| refine leaves | 8 | 7 | 0.056 | 0.068 | 0.82x | 2.3% |
+| linear stumps (experiment) | 4 | 1 | 0.042 | 0.071 | 0.60x | 10.8% |
+| linear stumps (experiment) | 4 | 2 | 0.042 | 0.087 | 0.48x | 5.9% |
+| linear stumps (experiment) | 4 | 3 | 0.037 | 0.081 | 0.46x | 2.7% |
+| linear stumps (experiment) | 8 | 4 | 0.079 | 0.130 | 0.61x | 8.6% |
+| linear stumps (experiment) | 8 | 7 | 0.081 | 0.134 | 0.60x | 2.6% |
+| oblique candidates | 4 | 1 | 0.224 | 0.340 | 0.66x | 15.8% |
+| oblique candidates | 4 | 2 | 0.226 | 0.290 | 0.78x | 6.2% |
+| oblique candidates | 4 | 8 | 0.187 | 0.319 | 0.59x | 26.3% |
+| oblique candidates | 8 | 4 | 0.447 | 0.517 | 0.86x | 8.1% |
+| oblique candidates | 8 | 7 | 0.442 | 0.532 | 0.83x | 5.8% |
+
+The full per-row table, with min/max, spread and byte columns, is the output
+of the first command; it is not reproduced here for width.
+
+### Workload: whole strategy calls
+
+Each row times one public strategy call on a fixed-seed fixture (fixture
+building outside the timer). The two binaries ran interleaved in ABBA order,
+base, head, head, base, each as
+`ranking_workload_bench --repeats 5 --raw` (`--raw` appends every timed sample
+to its row), run one at a time on the same host. Each side therefore has 10
+samples per row, and the table gives the median of those 10 and the relative
+standard deviation of the same 10. `head/base` above 1.00x means head was
+slower. Config columns are, in order: Features `features records fraction`;
+Linear `features records pool keep`; Oblique `features records combos count`;
+Refine `features records leaves cap`; Hidden `inputs records hidden max`.
+Allocation counts, bytes and peak come from one extra timed-call-only run
+(identical between runs of one side).
+
+Linear rows now measure identical code on both sides (`linear.rs` is back to
+base), so their head/base ratios are the host noise floor for this method:
+0.85x to 1.06x, median 0.97x, over nine rows with 3% to 14% spread.
+
+| section | config | base ms | head ms | head/base | base rsd | head rsd | allocs b/h | bytes b/h | peak b/h |
+|---|---|---|---|---|---|---|---|---|---|
+| Features | 8 10000 0.05 | 0.44 | 0.47 | 1.09x | 2.7% | 41.5% | 165/164 | 727614/727606 | 677710/677710 |
+| Features | 8 10000 0.5 | 0.44 | 0.48 | 1.10x | 0.7% | 10.1% | 165/164 | 757662/757630 | 677710/677710 |
+| Features | 8 10000 1 | 0.51 | 0.49 | 0.95x | 10.9% | 31.0% | 165/164 | 797726/797662 | 677710/677710 |
+| Features | 64 10000 0.05 | 3.07 | 2.97 | 0.97x | 8.1% | 7.8% | 333/332 | 3214998/3214966 | 3086214/3086214 |
+| Features | 64 10000 0.5 | 3.26 | 3.17 | 0.97x | 9.0% | 12.6% | 333/332 | 3495446/3495190 | 3086214/3086214 |
+| Features | 64 10000 1 | 3.26 | 3.14 | 0.96x | 6.5% | 17.2% | 333/332 | 3815958/3815446 | 3086214/3086214 |
+| Features | 256 10000 0.05 | 16.58 | 15.70 | 0.95x | 8.4% | 5.9% | 909/908 | 11730294/11730190 | 11343942/11343942 |
+| Features | 256 10000 0.5 | 16.41 | 15.72 | 0.96x | 3.3% | 7.9% | 909/908 | 12882134/12881110 | 11343942/11343942 |
+| Features | 256 10000 1 | 17.71 | 16.47 | 0.93x | 3.3% | 8.2% | 909/908 | 14164182/14162134 | 11343942/11343942 |
+| Features | 1024 10000 0.05 | 81.89 | 83.87 | 1.02x | 2.7% | 3.9% | 3214/3212 | 45837910/45821110 | 44374854/44374854 |
+| Features | 1024 10000 0.5 | 84.86 | 79.57 | 0.94x | 2.1% | 7.5% | 3214/3212 | 50445270/50424790 | 44374854/44374854 |
+| Features | 1024 10000 1 | 87.84 | 83.59 | 0.95x | 4.5% | 5.3% | 3214/3212 | 55573462/55548886 | 44374854/44374854 |
+| Linear | 32 20000 4 (asked 4) 1 | 2.37 | 2.04 | 0.86x | 12.8% | 10.4% | 928/928 | 331680/331680 | 90400/90400 |
+| Linear | 32 20000 4 (asked 4) 8 | 2.43 | 2.08 | 0.85x | 6.7% | 12.5% | 928/928 | 331680/331680 | 90400/90400 |
+| Linear | 32 20000 4 (asked 4) all | 2.32 | 2.25 | 0.97x | 13.7% | 7.8% | 928/928 | 331680/331680 | 90400/90400 |
+| Linear | 32 20000 24 (asked 24) 1 | 10.86 | 9.76 | 0.90x | 4.3% | 5.6% | 4912/4912 | 1817216/1817216 | 94208/94208 |
+| Linear | 32 20000 24 (asked 24) 8 | 10.44 | 10.67 | 1.02x | 6.6% | 2.6% | 4912/4912 | 1817216/1817216 | 94208/94208 |
+| Linear | 32 20000 24 (asked 24) all | 9.81 | 10.38 | 1.06x | 12.6% | 3.8% | 4912/4912 | 1817216/1817216 | 94208/94208 |
+| Linear | 32 20000 63 (asked 96) 1 | 26.11 | 25.30 | 0.97x | 11.8% | 6.1% | 12674/12674 | 4700248/4700248 | 98560/98560 |
+| Linear | 32 20000 63 (asked 96) 8 | 26.46 | 25.12 | 0.95x | 3.0% | 7.2% | 12674/12674 | 4700248/4700248 | 98560/98560 |
+| Linear | 32 20000 63 (asked 96) all | 25.94 | 25.57 | 0.99x | 4.5% | 3.2% | 12674/12674 | 4700248/4700248 | 98560/98560 |
+| Oblique | 16 20000 8 1 | 9.23 | 8.82 | 0.96x | 7.6% | 2.7% | 436/436 | 14183839/14182975 | 412717/412717 |
+| Oblique | 16 20000 8 4 | 14.11 | 14.10 | 1.00x | 4.1% | 4.1% | 694/694 | 21871129/21870265 | 412717/412717 |
+| Oblique | 16 20000 8 all | 67.61 | 68.79 | 1.02x | 4.9% | 3.4% | 3491/3491 | 105161128/105161128 | 425641/425641 |
+| Oblique | 16 20000 64 1 | 22.49 | 20.34 | 0.90x | 5.8% | 5.8% | 1053/1054 | 32133367/32134103 | 430445/430445 |
+| Oblique | 16 20000 64 4 | 27.95 | 27.39 | 0.98x | 4.7% | 5.4% | 1391/1392 | 42384350/42385086 | 430445/430445 |
+| Oblique | 16 20000 64 all | 197.86 | 197.23 | 1.00x | 1.2% | 2.4% | 9925/9925 | 298663396/298663396 | 460803/460803 |
+| Oblique | 16 20000 256 1 | 63.16 | 61.97 | 0.98x | 3.5% | 3.3% | 3135/3136 | 92413507/92415747 | 506561/506561 |
+| Oblique | 16 20000 256 4 | 70.09 | 68.11 | 0.97x | 3.0% | 3.0% | 3433/3434 | 101382654/101384894 | 506561/506561 |
+| Oblique | 16 20000 256 all | 637.28 | 640.80 | 1.01x | 2.5% | 1.4% | 31897/31897 | 959947352/959947352 | 611985/611985 |
+| Refine | 8 30000 8 1 | 2.98 | 3.32 | 1.12x | 3.0% | 5.0% | 90822/90824 | 2639862/2640054 | 345158/345350 |
+| Refine | 8 30000 8 4 | 6.89 | 7.24 | 1.05x | 3.0% | 2.4% | 273220/273222 | 8905502/8905694 | 446846/447038 |
+| Refine | 8 30000 8 all | 13.87 | 14.16 | 1.02x | 25.6% | 3.6% | 516430/516432 | 17257531/17257723 | 582150/582342 |
+| Hidden | 6 40000 3 1 | 4.32 | 3.94 | 0.91x | 7.1% | 6.5% | 88165/88165 | 3348618/3348618 | 506078/506078 |
+| Hidden | 6 40000 3 2 | 4.38 | 4.19 | 0.96x | 6.2% | 5.4% | 88167/88167 | 3428806/3428806 | 583738/583738 |
+| Hidden | 6 40000 3 all | 4.41 | 4.43 | 1.00x | 5.1% | 5.0% | 88169/88169 | 3508994/3508994 | 664022/664022 |
+
+Median `head/base` per strategy: features 0.96x (0.93x to 1.10x), linear
+(noise floor) 0.97x (0.85x to 1.06x), oblique 0.98x (0.90x to 1.02x), refine
+1.05x (1.02x to 1.12x), hidden 0.96x (0.91x to 1.00x). Allocation counts move by
+at most 2 and peaks do not move, apart from refine's +192 bytes.
+
+#### Selected search stages
+
+This is not full search timing: it sums the five stage timers below and leaves
+out `raw_sample` and `search_linear_stumps`. One row times those stages of one
+search iteration on a fixed-seed corpus (10000 records,
+32 bins, seed 61, 25% error-ranked feature fraction, the default
+`search_controls()`), stage by stage, in this order: `build_search_set`
+(`FeatureSelection::ErrorRanked`), `append_hidden_columns` (max 8, on
+`small_mlp`, with its own set and bin-cache clone built before the timer),
+`HistogramSet::from_source` plus `search_stumps`, `search_oblique` (count 4,
+random combos 16, on a `raw_sample` of the selected features, sample read
+outside the timer) and `search_refinements` (4 leaves, on an identity creature
+carrying an eight-leaf tree, with its own set). Hidden and refine need
+different creatures, so each runs on its own fixture inside the same
+iteration. Stage columns are the mean of the four run medians (5 samples
+each); the total is the median over all 10 per-iteration totals per side, taken
+from the same ABBA runs. Reproduce with `--section full`.
+
+| features | kept | stage | base ms | head ms | head/base |
+|---|---|---|---|---|---|
+| 16 | 4 | build_search_set | 0.94 | 0.87 | 0.93x |
+| 16 | 4 | append_hidden_columns | 1.82 | 1.73 | 0.95x |
+| 16 | 4 | stumps | 0.06 | 0.06 | 0.92x |
+| 16 | 4 | search_oblique | 6.00 | 5.54 | 0.92x |
+| 16 | 4 | search_refinements | 2.59 | 2.51 | 0.97x |
+| 16 | 4 | **total (median of 10)** | 11.53 | 10.71 | 0.93x |
+| 64 | 16 | build_search_set | 3.42 | 3.77 | 1.10x |
+| 64 | 16 | append_hidden_columns | 3.83 | 3.38 | 0.88x |
+| 64 | 16 | stumps | 0.24 | 0.20 | 0.83x |
+| 64 | 16 | search_oblique | 7.68 | 7.83 | 1.02x |
+| 64 | 16 | search_refinements | 4.70 | 4.38 | 0.93x |
+| 64 | 16 | **total (median of 10)** | 19.97 | 19.61 | 0.98x |
+| 256 | 64 | build_search_set | 17.33 | 16.85 | 0.97x |
+| 256 | 64 | append_hidden_columns | 11.66 | 11.21 | 0.96x |
+| 256 | 64 | stumps | 0.80 | 0.80 | 1.01x |
+| 256 | 64 | search_oblique | 17.94 | 17.27 | 0.96x |
+| 256 | 64 | search_refinements | 13.11 | 12.81 | 0.98x |
+| 256 | 64 | **total (median of 10)** | 60.62 | 59.15 | 0.98x |
+
+Head/base for the summed stages is 0.93x, 0.98x and 0.98x at 16, 64 and 256
+features, so partial selection does not slow those stages and does not
+measurably speed them up either. Individual stage ratios range from 0.83x to
+1.10x with no stage consistently on one side across feature counts. Two rows
+fall outside the 0.85x to 1.06x linear noise floor: `stumps` at 64 features
+(0.83x, a sub-millisecond stage) and `build_search_set` at 64 features (1.10x).
+
+Reading: partial selection helps where a large pool is cut down hard, and
+each path was kept or dropped on its own numbers.
+
+- Error-ranked features: retained. 1.11x to 20.60x, never slower; 2.1x to 20.6x
+  for pools of 64 or more (median 4.05x). The old call allocated one `Vec`
+  of 8 x keep bytes for the result (1 allocation, up to 2048 bytes at 256
+  features) and, at 1024 features, a second 16384-byte stable-sort buffer, so
+  2 allocations and 16392 to 24576 bytes in total with a peak of 16384 bytes.
+  The new call shows 0 allocations, 0 bytes and 0 peak in every error-ranked
+  row, because it selects within the input vector it is handed.
+- Hidden columns and refine leaves: retained. Wins grow with pool size, for
+  example hidden 1.34x to 3.62x and refine 3.80x to 11.82x at n of 64 or more
+  with small caps. The slower rows are tiny pools costing a few tens of
+  nanoseconds, or caps near the full pool, where sorting the kept prefix
+  dominates (0.84x at hidden n = 64, keep 63).
+- Oblique candidates: retained. Stage 1 pools are 4 x count + 2 x (features - 1)
+  with keep = count, so about 30 or more once count is 4 and the sample has 8
+  or more features (4 x 4 + 2 x 7 = 30); 1.18x to 2.24x at n of 64 or more
+  with small k. It is slower only at n of 8 or fewer (0.59x to
+  0.86x, 0.06 to 0.12 microseconds per call, where the stable variant's
+  enumerate Vec costs more than the old in-place insertion sort). The `n = 4,
+  keep = 8` row takes the same path as `keep = n`, so its 0.59x with 26% spread
+  is noise. Stage 2 never binds. The enumerate Vec raises peak by 32768 bytes
+  (about 8%) at n = 4096.
+- Linear stumps: not retained (see below).
+- Enclosing workloads: no gain visible, and no consistent slowdown except
+  possibly refine. The ranking is a negligible share (a few microseconds
+  against milliseconds of histogram, residual and search work). In the
+  interleaved runs, features (median 0.96x), hidden (0.96x), oblique (0.98x)
+  and the selected-stage totals (0.93x to 0.98x) sit within the 0.85x to 1.06x
+  spread that identical linear code shows, with no direction. Refine is the one
+  exception: all three rows are above 1.00x (1.12x, 1.05x, 1.02x; median 1.05x),
+  while no other strategy has more than two rows above 1.05x. The 1.05x and
+  1.02x rows are inside the 0.85x to 1.06x linear noise floor, but the 1.12x
+  row is outside it, so refine may be slightly slower and parity is not
+  established. Refine head also allocates 2 more times per call and peaks 192
+  bytes higher. The earlier non-interleaved run that showed
+  features 1.07x slower and hidden 1.09x slower did not reproduce here (features
+  0.93x to 1.10x, hidden 0.91x to 1.00x). Operation-level gains are realised
+  only for large pools (thousands of candidates), which these workloads do not
+  reach.
+
+Several of the sub-microsecond rows have 5% to 25% spread, so read them as "no
+gain" rather than as exact slowdowns.
+
+### Linear stumps: not retained
+
+The experiment partitioned the linear stump cap the same way. It is not kept.
+The only production caller (`run.rs`) always passes `keep =
+cfg.linear_leaf_conditions`, which is also the pool cap, so the stumps found
+never outnumber `keep` and partial selection never runs there. On tiny pools
+with `keep` below `n` the experiment was 0.46x to 0.61x (0.03 to 0.05
+microseconds per call), because the stable variant allocates an enumerate Vec
+(2 allocations, 416 to 1152 bytes, and +32768 bytes of peak at n = 4096) before
+it can partition. With no production path to gain and a measured slowdown, the
+original sort-then-truncate stays and `linear.rs` is unchanged from base.

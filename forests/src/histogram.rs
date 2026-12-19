@@ -462,15 +462,7 @@ pub fn rank_order(a: &StumpCandidate, b: &StumpCandidate) -> Ordering {
 /// which are bit-identical (a repeated kind), so unstable selection and sort
 /// need no original position to reproduce the stable baseline.
 fn keep_best(v: &mut Vec<StumpCandidate>, k: usize) {
-    if v.len() <= k {
-        return;
-    }
-    if k == 0 {
-        v.clear();
-        return;
-    }
-    v.select_nth_unstable_by(k - 1, rank_order);
-    v.truncate(k);
+    crate::select::keep_best_by(v, k, rank_order);
 }
 
 /// Evaluate every threshold of every feature and return the top-K stumps.

@@ -259,11 +259,7 @@ pub fn append_hidden_columns(
             })
         })
         .collect();
-    ranked.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| eligible[a.1].1.cmp(&eligible[b.1].1))
-    });
-    ranked.truncate(max);
+    rank_hidden_columns(&mut ranked, &eligible, max);
     if ranked.is_empty() {
         return Ok(columns);
     }
@@ -309,6 +305,24 @@ pub fn append_hidden_columns(
         columns.eligible
     ));
     Ok(columns)
+}
+
+/// Rank `(explained, eligible index, edges)` by score then UUID and keep the
+/// best `max`.
+#[doc(hidden)]
+pub fn rank_hidden_columns(
+    ranked: &mut Vec<(f64, usize, Vec<f32>)>,
+    eligible: &[(usize, String)],
+    max: usize,
+) {
+    // The input arrives in ascending eligible index `k`, so the trailing `k`
+    // tiebreak reproduces the stable sort this replaced, and makes the order
+    // total so unstable selection is deterministic.
+    crate::select::top_k_by(ranked, max, |a, b| {
+        b.0.total_cmp(&a.0)
+            .then_with(|| eligible[a.1].1.cmp(&eligible[b.1].1))
+            .then_with(|| a.1.cmp(&b.1))
+    });
 }
 
 /// Every hidden source's activation on one record, by UUID — for the abstract
