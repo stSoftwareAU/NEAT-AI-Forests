@@ -1,8 +1,11 @@
 //! Frozen pre-Issue-#190 ranking logic (full stable sort, then truncate),
 //! kept as the differential oracle for the unit tests and the ranking
-//! benchmarks. These are verbatim copies of the code the four ranking sites
-//! ran before partial selection (linear-stump ranking was evaluated and kept
-//! as is, so it has no copy here); they must not be edited to track live code.
+//! benchmarks. These are the pre-change comparators for the four ranking sites
+//! (linear-stump ranking was evaluated and kept as is, so it has no copy
+//! here). The sort and truncate steps are verbatim; the one difference is that
+//! `rank_hidden_columns` and `rank_leaves` take the values the old code read in
+//! place (`eligible`, and each leaf's `spread()` and `attach.uuid`) as slices.
+//! They must not be edited to track live code.
 
 use super::ObliqueCandidate;
 

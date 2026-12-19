@@ -5,7 +5,8 @@
 //! synthetic, fixed-seed fixture: `features` (`build_search_set` with
 //! error-ranked feature selection), `linear` (`search_linear_stumps`),
 //! `oblique` (`search_oblique`), `refine` (`search_refinements`) and `hidden`
-//! (`append_hidden_columns`). Only public APIs that exist on the base branch are
+//! (`append_hidden_columns`). The `full` section times one whole search
+//! iteration per row, stage by stage, on one fixed-seed corpus. Only public APIs that exist on the base branch are
 //! used, so the identical file runs before and after a change. Fixture building
 //! and per-run setup sit outside the timed region, and allocations are counted
 //! for one extra timed-call-only run. Timings are indicative, depend on the
@@ -14,6 +15,7 @@
 //! ```text
 //! cargo run --release --example ranking_workload_bench -- --repeats 5
 //! cargo run --release --example ranking_workload_bench -- --quick
+//! cargo run --release --example ranking_workload_bench -- --raw
 //! ```
 //!
 //! The toolchain is whatever `rustc -V` reports; the available parallelism is
@@ -21,7 +23,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 use clap::{Parser, ValueEnum};
@@ -49,6 +51,8 @@ static ALLOCS: AtomicUsize = AtomicUsize::new(0);
 static BYTES: AtomicUsize = AtomicUsize::new(0);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// Set by `--raw`: append every timed sample (ms) to each row.
+static RAW: AtomicBool = AtomicBool::new(false);
 
 fn note_alloc(size: usize) {
     ALLOCS.fetch_add(1, Relaxed);
@@ -118,6 +122,7 @@ enum Section {
     Oblique,
     Refine,
     Hidden,
+    Full,
 }
 
 #[derive(Parser)]
@@ -132,6 +137,9 @@ struct Cli {
     /// Reduced sweep and smaller fixtures.
     #[arg(long)]
     quick: bool,
+    /// Append every timed sample, in ms, as a final column of each row.
+    #[arg(long)]
+    raw: bool,
 }
 
 struct Lcg(u64);
@@ -205,7 +213,7 @@ fn bench<S, T>(
     let (r, a) = measure(|| run(s));
     drop(r);
     let sm = summarise(&times);
-    println!(
+    print!(
         "| {label} | {} | {:.2} | {:.2} | {:.2} | {:.1}% | {} | {} | {} |",
         last.as_ref().map(describe).unwrap_or_default(),
         sm.median,
@@ -216,19 +224,36 @@ fn bench<S, T>(
         a.bytes,
         a.peak_above
     );
+    print_raw(&times);
+}
+
+/// With `--raw`, finish the row with its samples; always end the line.
+fn print_raw(times: &[f64]) {
+    if RAW.load(Relaxed) {
+        let v: Vec<String> = times.iter().map(|t| format!("{t:.4}")).collect();
+        print!(" {} |", v.join(" "));
+    }
+    println!();
 }
 
 fn header(title: &str, cols: &str) {
     println!("## {title}\n");
-    println!("| {cols} | result | med ms | min ms | max ms | rsd | allocs | bytes | peak |");
+    let raw = RAW.load(Relaxed);
+    println!(
+        "| {cols} | result | med ms | min ms | max ms | rsd | allocs | bytes | peak |{}",
+        if raw { " samples ms |" } else { "" }
+    );
     let n = cols.matches('|').count() + 1;
-    println!("|{}---|---|---|---|---|---|---|---|", "---|".repeat(n));
+    println!(
+        "|{}---|---|---|---|---|---|---|---|{}",
+        "---|".repeat(n),
+        if raw { "---|" } else { "" }
+    );
 }
 
 /// A written corpus plus its bin cache.
 struct Fixture {
     _tmp: tempfile::TempDir,
-    tcfg: TrainingDataConfig,
     corpus: CorpusInfo,
     bins: BinCache,
 }
@@ -273,7 +298,6 @@ fn fixture(records: usize, features: usize, bins: usize, seed: u64) -> Fixture {
     .unwrap();
     Fixture {
         _tmp: tmp,
-        tcfg,
         corpus,
         bins,
     }
@@ -293,6 +317,29 @@ fn keep_label(k: usize) -> String {
     } else {
         k.to_string()
     }
+}
+
+/// An identity creature carrying a depth-3 tree with eight leaves on output 0.
+fn tree_creature(features: usize) -> neat_core::CreatureExport {
+    let tree = Node::Split {
+        condition: Condition::axis(0, 0.0),
+        left: Box::new(Node::Split {
+            condition: Condition::axis(1, 0.0),
+            left: Box::new(Node::stump(2, 0.0, 0.1, -0.1)),
+            right: Box::new(Node::stump(3, 0.0, -0.2, 0.2)),
+        }),
+        right: Box::new(Node::Split {
+            condition: Condition::axis(4, 0.0),
+            left: Box::new(Node::stump(5, 0.0, 0.05, -0.05)),
+            right: Box::new(Node::stump(6, 0.0, -0.1, 0.1)),
+        }),
+    };
+    graft_patch(
+        &identity_creature(features, 1),
+        &Patch::new(0, tree, Provenance::default()),
+    )
+    .unwrap()
+    .creature
 }
 
 fn features_section(cli: &Cli) {
@@ -415,26 +462,7 @@ fn refine_section(cli: &Cli) {
     );
     let (features, records) = if cli.quick { (8, 3000) } else { (8, 30_000) };
     let fx = fixture(records, features, 16, 41);
-    // A depth-3 tree with eight leaves.
-    let tree = Node::Split {
-        condition: Condition::axis(0, 0.0),
-        left: Box::new(Node::Split {
-            condition: Condition::axis(1, 0.0),
-            left: Box::new(Node::stump(2, 0.0, 0.1, -0.1)),
-            right: Box::new(Node::stump(3, 0.0, -0.2, 0.2)),
-        }),
-        right: Box::new(Node::Split {
-            condition: Condition::axis(4, 0.0),
-            left: Box::new(Node::stump(5, 0.0, 0.05, -0.05)),
-            right: Box::new(Node::stump(6, 0.0, -0.1, 0.1)),
-        }),
-    };
-    let creature = graft_patch(
-        &identity_creature(features, 1),
-        &Patch::new(0, tree, Provenance::default()),
-    )
-    .unwrap()
-    .creature;
+    let creature = tree_creature(features);
     let res = fx.residuals(&creature);
     let cfg = base_cfg();
     let set = build_search_set(&cfg, &fx.bins, &res, fx.dir(), 0, 1).unwrap();
@@ -480,7 +508,6 @@ fn hidden_section(cli: &Cli) {
     let res = fx.residuals(&creature);
     let cfg = base_cfg();
     let set = build_search_set(&cfg, &fx.bins, &res, fx.dir(), 0, 1).unwrap();
-    let _ = &fx.tcfg;
     for max in [1usize, 2, usize::MAX] {
         bench(
             cli.repeats,
@@ -497,11 +524,124 @@ fn hidden_section(cli: &Cli) {
     println!();
 }
 
+fn full_section(cli: &Cli) {
+    println!("## Full: one whole search iteration, stage by stage\n");
+    let raw = RAW.load(Relaxed);
+    println!(
+        "| features | records | kept | build_search_set ms | append_hidden_columns ms | stumps ms | search_oblique ms | search_refinements ms | total med ms | total min ms | total max ms | rsd |{}",
+        if raw { " total samples ms |" } else { "" }
+    );
+    println!(
+        "|---|---|---|---|---|---|---|---|---|---|---|---|{}",
+        if raw { "---|" } else { "" }
+    );
+    let counts: &[usize] = if cli.quick { &[16, 64] } else { &[16, 64, 256] };
+    let records = if cli.quick { 1500 } else { 10_000 };
+    for &features in counts {
+        let fx = fixture(records, features, 32, 61);
+        let cfg = ForestsConfig {
+            feature_selection: FeatureSelection::ErrorRanked,
+            feature_fraction: 0.25,
+            ..base_cfg()
+        };
+        let controls = cfg.search_controls();
+        // Per-stage fixtures: each stage needs its own creature's residuals.
+        let res = fx.residuals(&identity_creature(features, 1));
+        let mlp = small_mlp(features);
+        let mlp_set =
+            build_search_set(&cfg, &fx.bins, &fx.residuals(&mlp), fx.dir(), 0, 1).unwrap();
+        let tree = tree_creature(features);
+        let tree_set =
+            build_search_set(&cfg, &fx.bins, &fx.residuals(&tree), fx.dir(), 0, 1).unwrap();
+        let view = ForestView::read(&tree, 0).unwrap();
+        let refine_controls = RefineControls {
+            leaves: 4,
+            max_total_depth: 6,
+            max_depth: 2,
+            stump: controls.clone(),
+            growth: cfg.growth,
+            threads: 1,
+        };
+        let oblique_controls = ObliqueControls {
+            stump: SearchControls {
+                min_leaf_records: 20.0,
+                ..Default::default()
+            },
+            count: 4,
+            random_combos: 16,
+            jitter_rounds: 2,
+            max_terms: 3,
+            factor: 0.05,
+        };
+        let mut kept = 0;
+        let mut iteration = || {
+            let (mut hs, mut hb) = (mlp_set.clone(), fx.bins.clone());
+            let mut rng = StdRng::seed_from_u64(7);
+            let mut stages = [0f64; 5];
+            let t = Instant::now();
+            let set = build_search_set(&cfg, &fx.bins, &res, fx.dir(), 0, 1).unwrap();
+            stages[0] = t.elapsed().as_secs_f64() * 1e3;
+            kept = set.features();
+            let t = Instant::now();
+            let h = append_hidden_columns(&mut hs, &mut hb, &mlp, 0, fx.dir(), 512, 8, 32).unwrap();
+            stages[1] = t.elapsed().as_secs_f64() * 1e3;
+            std::hint::black_box((&h, &hs, &hb));
+            let t = Instant::now();
+            let hist =
+                HistogramSet::from_source(&set.source, &set.bins_per_feature(&fx.bins)).unwrap();
+            let stumps = search_stumps(&hist, &set.threshold(&fx.bins), &controls, "cpu");
+            stages[2] = t.elapsed().as_secs_f64() * 1e3;
+            std::hint::black_box(&stumps);
+            // The sample is read outside the timer; the oblique search is not.
+            let sample = raw_sample(&set, &set.feature_map, fx.dir(), &fx.bins, 1, 512).unwrap();
+            let scales = vec![0.6f32; set.feature_map.len()];
+            let t = Instant::now();
+            let cands = search_oblique(&sample, &scales, &oblique_controls, Some(0), &mut rng);
+            stages[3] = t.elapsed().as_secs_f64() * 1e3;
+            std::hint::black_box(&cands);
+            let t = Instant::now();
+            let out = search_refinements(
+                &view,
+                &tree_set,
+                &fx.bins,
+                fx.dir(),
+                1,
+                512,
+                &refine_controls,
+            )
+            .unwrap();
+            stages[4] = t.elapsed().as_secs_f64() * 1e3;
+            std::hint::black_box(&out);
+            stages
+        };
+        let _ = iteration();
+        let runs: Vec<[f64; 5]> = (0..cli.repeats).map(|_| iteration()).collect();
+        let med = |i: usize| summarise(&runs.iter().map(|r| r[i]).collect::<Vec<_>>()).median;
+        let totals: Vec<f64> = runs.iter().map(|r| r.iter().sum()).collect();
+        let sm = summarise(&totals);
+        print!(
+            "| {features} | {records} | {kept} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.1}% |",
+            med(0),
+            med(1),
+            med(2),
+            med(3),
+            med(4),
+            sm.median,
+            sm.min,
+            sm.max,
+            sm.rel_sd * 100.0
+        );
+        print_raw(&totals);
+    }
+    println!();
+}
+
 fn main() {
     let cli = Cli::parse();
     if cli.repeats == 0 {
         fail("--repeats must be at least 1");
     }
+    RAW.store(cli.raw, Relaxed);
     let cores = std::thread::available_parallelism().map_or(0, |n| n.get());
     println!("# Ranking / selection workload benchmark (Issue #190)\n");
     println!(
@@ -524,5 +664,8 @@ fn main() {
     }
     if run(Section::Hidden) {
         hidden_section(&cli);
+    }
+    if run(Section::Full) {
+        full_section(&cli);
     }
 }
