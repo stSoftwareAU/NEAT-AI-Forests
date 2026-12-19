@@ -834,3 +834,193 @@ Vulnerability Gather data sampling:      Not affected
 Vulnerability Ghostwrite:                Not affected
 Vulnerability Indirect target selection: Not affected
 ```
+
+## Ranking selection (Issue #190)
+
+Five ranking sites used to sort every candidate and then truncate. Four now
+partition around the cut-off and order only the kept prefix: the error-ranked
+feature selection (`strategies::error_ranked_selection`), the hidden-column cap
+(`hidden::rank_hidden_columns`), the refine leaf cap (`refine::rank_leaves`)
+and the oblique candidate cap (`oblique::rank_by_gain`). The first three use
+unstable selection under a total comparator. The oblique cap keeps a stable
+variant that first pairs every item with its input index, so ties keep their
+push order exactly as the old stable sort did. The fifth site, the linear stump
+cap in `linear::search_linear_stumps`, was tried and is not retained (see
+"Linear stumps: not retained" below). The frozen pre-change code lives in
+`forests/examples/support/ranking_reference.rs`, and the benchmark aborts with
+a non-zero exit if any live output differs from it (floats compared as bits).
+
+Commands (from `forests/`):
+
+```text
+cargo run --release --example ranking_select_bench -- --repeats 5
+cargo run --release --example ranking_workload_bench -- --repeats 5
+```
+
+The base for the workload table ran the identical `ranking_workload_bench.rs`
+on `origin/Develop`, exported with `git archive` into a separate directory
+(`/tmp/base190`), with the same command. The file uses only public APIs that
+exist on both sides. The operation benchmark compares the live function with
+the frozen reference inside one build, so it needs no second checkout. Each
+timed sample runs a batch of calls (up to 4000 for small pools, 97 at n = 4096)
+on inputs cloned before the timer starts, so clone cost is excluded from both
+arms; dropping each result is inside the timer for both. Old and new samples
+interleave ABBA, and times below are microseconds per call.
+
+Environment: aarch64 (Apple vendor, model name not reported by `lscpu`), 7
+cores (`nproc`; the workload bench prints available parallelism 6), 15.7 GiB
+RAM (`MemTotal` 16505020 kB), `rustc 1.99.1 (58cf8f9c3 2026-10-13)`. This is a
+shared parallel host, so timings are indicative only and nothing gates on them.
+Allocation counts come from a counting global allocator and are exact.
+
+### Operation: old (sort) against new (select)
+
+Synthetic fixed-seed inputs with tied scores (about a third of scores fall on
+four shared levels; UUIDs also repeat). Pool sizes are 4, 8, 64, 512 and 4096 (features 4 to 1024 for the
+error-ranked path). Keep values are 1, about 5%, about 50%, `n - 1`, `n` and,
+where the function truncates rather than slices, `2n`. Median of 5 repeats.
+Allocation and peak deltas are new minus old per call; the peak is bytes above
+the live bytes at call start. The linear stump rows were measured at commit
+1028e57 with `cargo run --release --example ranking_select_bench -- --section
+linear --repeats 5`, before the linear change was reverted. They are a recorded
+experiment: that section and function no longer exist.
+
+| path | rows | speed-up median | min | max | rows below 1.00x | alloc delta | peak delta (B) |
+|---|---|---|---|---|---|---|---|
+| error-ranked features | 23 | 2.42x | 1.11x | 20.60x | 0 | -2 to -1 | -16384 to -8 |
+| hidden columns | 28 | 1.09x | 0.84x | 3.62x | 8 | -1 to 0 | -163840 to 0 |
+| refine leaves | 28 | 1.15x | 0.76x | 11.82x | 10 | -1 to 0 | -32768 to 0 |
+| linear stumps (experiment, not retained) | 28 | 1.03x | 0.46x | 6.74x | 7 | 0 to +2 | 0 to +32768 |
+| oblique candidates | 28 | 1.07x | 0.59x | 2.24x | 8 | 0 to +2 | 0 to +32768 |
+
+Restricted to pools of 64 or more, the median speed-up is 4.05x (error-ranked,
+minimum 2.12x), 1.19x (hidden, minimum 0.84x), 1.63x (leaves, minimum 0.90x),
+1.84x (linear experiment, minimum 1.00x) and 1.15x (oblique, minimum 0.95x). With
+`keep = n` the error-ranked path is 13.97x to 20.60x faster at n of 64 or more
+because nothing needs ordering before the final index sort, while the other
+four (linear included) are 0.95x to 1.43x there.
+
+Every row below 0.90x (all are timings of 0.01 to 0.5 microseconds per call,
+or the single hidden row at 64 candidates):
+
+| path | n | keep | old us | new us | speed-up | new rsd |
+|---|---|---|---|---|---|---|
+| hidden columns | 64 | 63 | 1.603 | 1.912 | 0.84x | 3.1% |
+| refine leaves | 4 | 2 | 0.022 | 0.027 | 0.81x | 6.7% |
+| refine leaves | 4 | 3 | 0.022 | 0.029 | 0.76x | 3.2% |
+| refine leaves | 8 | 4 | 0.050 | 0.063 | 0.79x | 6.7% |
+| refine leaves | 8 | 7 | 0.056 | 0.068 | 0.82x | 2.3% |
+| linear stumps (experiment) | 4 | 1 | 0.042 | 0.071 | 0.60x | 10.8% |
+| linear stumps (experiment) | 4 | 2 | 0.042 | 0.087 | 0.48x | 5.9% |
+| linear stumps (experiment) | 4 | 3 | 0.037 | 0.081 | 0.46x | 2.7% |
+| linear stumps (experiment) | 8 | 4 | 0.079 | 0.130 | 0.61x | 8.6% |
+| linear stumps (experiment) | 8 | 7 | 0.081 | 0.134 | 0.60x | 2.6% |
+| oblique candidates | 4 | 1 | 0.224 | 0.340 | 0.66x | 15.8% |
+| oblique candidates | 4 | 2 | 0.226 | 0.290 | 0.78x | 6.2% |
+| oblique candidates | 4 | 8 | 0.187 | 0.319 | 0.59x | 26.3% |
+| oblique candidates | 8 | 4 | 0.447 | 0.517 | 0.86x | 8.1% |
+| oblique candidates | 8 | 7 | 0.442 | 0.532 | 0.83x | 5.8% |
+
+The full per-row table, with min/max, spread and byte columns, is the output
+of the first command; it is not reproduced here for width.
+
+### Workload: whole strategy calls
+
+Each row times one public strategy call on a fixed-seed fixture (fixture
+building outside the timer), median of 5 repeats, base against head. `r` is
+records, `f` features, `in` network inputs and `hid` hidden neurons. Allocation
+and peak figures come from one extra timed-call-only run. `head/base` above
+1.00x means head was slower.
+
+| strategy | config | base ms | head ms | head/base | base rsd | head rsd | allocs base/head | bytes base/head | peak base/head |
+|---|---|---|---|---|---|---|---|---|---|
+| Features | f8 r10000 frac 0.05 | 0.42 | 0.45 | 1.07x | 1.1% | 1.3% | 165/164 | 727614/727606 | 677710/677710 |
+| Features | f8 r10000 frac 0.5 | 0.42 | 0.45 | 1.07x | 1.1% | 2.5% | 165/164 | 757662/757630 | 677710/677710 |
+| Features | f8 r10000 frac 1 | 0.44 | 0.51 | 1.16x | 0.7% | 7.5% | 165/164 | 797726/797662 | 677710/677710 |
+| Features | f64 r10000 frac 0.05 | 2.83 | 3.32 | 1.17x | 0.7% | 1.2% | 333/332 | 3214998/3214966 | 3086214/3086214 |
+| Features | f64 r10000 frac 0.5 | 2.91 | 3.61 | 1.24x | 0.5% | 4.9% | 333/332 | 3495446/3495190 | 3086214/3086214 |
+| Features | f64 r10000 frac 1 | 3.27 | 3.65 | 1.12x | 4.0% | 4.6% | 333/332 | 3815958/3815446 | 3086214/3086214 |
+| Features | f256 r10000 frac 0.05 | 15.39 | 15.97 | 1.04x | 1.9% | 2.0% | 909/908 | 11730294/11730190 | 11343942/11343942 |
+| Features | f256 r10000 frac 0.5 | 15.68 | 16.87 | 1.08x | 1.4% | 1.7% | 909/908 | 12882134/12881110 | 11343942/11343942 |
+| Features | f256 r10000 frac 1 | 15.12 | 17.35 | 1.15x | 1.9% | 0.7% | 909/908 | 14164182/14162134 | 11343942/11343942 |
+| Features | f1024 r10000 frac 0.05 | 80.01 | 85.12 | 1.06x | 1.9% | 1.8% | 3214/3212 | 45837910/45821110 | 44374854/44374854 |
+| Features | f1024 r10000 frac 0.5 | 77.75 | 80.11 | 1.03x | 1.5% | 3.9% | 3214/3212 | 50445270/50424790 | 44374854/44374854 |
+| Features | f1024 r10000 frac 1 | 82.13 | 79.80 | 0.97x | 2.2% | 3.9% | 3214/3212 | 55573462/55548886 | 44374854/44374854 |
+| Linear | f32 r20000 pool 4 (asked 4) keep 1 | 2.49 | 2.02 | 0.81x | 12.4% | 1.5% | 928/930 | 331680/332256 | 90400/90400 |
+| Linear | f32 r20000 pool 4 (asked 4) keep 8 | 2.37 | 2.11 | 0.89x | 12.3% | 4.0% | 928/928 | 331680/331680 | 90400/90400 |
+| Linear | f32 r20000 pool 4 (asked 4) keep all | 2.29 | 2.17 | 0.95x | 20.3% | 1.7% | 928/928 | 331680/331680 | 90400/90400 |
+| Linear | f32 r20000 pool 24 (asked 24) keep 1 | 10.62 | 9.12 | 0.86x | 2.2% | 1.4% | 4912/4913 | 1817216/1814144 | 94208/94208 |
+| Linear | f32 r20000 pool 24 (asked 24) keep 8 | 9.99 | 9.19 | 0.92x | 3.0% | 3.7% | 4912/4913 | 1817216/1814144 | 94208/94208 |
+| Linear | f32 r20000 pool 24 (asked 24) keep all | 9.93 | 9.85 | 0.99x | 2.0% | 1.4% | 4912/4912 | 1817216/1817216 | 94208/94208 |
+| Linear | f32 r20000 pool 63 (asked 96) keep 1 | 25.16 | 23.22 | 0.92x | 5.8% | 3.7% | 12674/12675 | 4700248/4700752 | 98560/98560 |
+| Linear | f32 r20000 pool 63 (asked 96) keep 8 | 23.23 | 24.42 | 1.05x | 1.0% | 2.4% | 12674/12675 | 4700248/4700752 | 98560/98560 |
+| Linear | f32 r20000 pool 63 (asked 96) keep all | 23.75 | 22.95 | 0.97x | 1.6% | 4.6% | 12674/12674 | 4700248/4700248 | 98560/98560 |
+| Oblique | f16 r20000 combos 8 count 1 | 8.35 | 8.33 | 1.00x | 0.6% | 0.7% | 436/436 | 14183839/14182975 | 412717/412717 |
+| Oblique | f16 r20000 combos 8 count 4 | 12.89 | 13.48 | 1.05x | 0.6% | 2.3% | 694/694 | 21871129/21870265 | 412717/412717 |
+| Oblique | f16 r20000 combos 8 count all | 62.91 | 61.89 | 0.98x | 3.3% | 1.9% | 3491/3491 | 105161128/105161128 | 425641/425641 |
+| Oblique | f16 r20000 combos 64 count 1 | 19.12 | 19.26 | 1.01x | 2.2% | 1.6% | 1053/1054 | 32133367/32134103 | 430445/430445 |
+| Oblique | f16 r20000 combos 64 count 4 | 26.08 | 25.82 | 0.99x | 1.5% | 0.7% | 1391/1392 | 42384350/42385086 | 430445/430445 |
+| Oblique | f16 r20000 combos 64 count all | 182.73 | 193.79 | 1.06x | 1.3% | 2.8% | 9925/9925 | 298663396/298663396 | 460803/460803 |
+| Oblique | f16 r20000 combos 256 count 1 | 59.04 | 57.93 | 0.98x | 2.1% | 2.2% | 3135/3136 | 92413507/92415747 | 506561/506561 |
+| Oblique | f16 r20000 combos 256 count 4 | 61.87 | 63.47 | 1.03x | 3.8% | 4.6% | 3433/3434 | 101382654/101384894 | 506561/506561 |
+| Oblique | f16 r20000 combos 256 count all | 591.28 | 593.70 | 1.00x | 2.5% | 1.3% | 31897/31897 | 959947352/959947352 | 611985/611985 |
+| Refine | f8 r30000 leaves 8 cap 1 | 2.85 | 3.13 | 1.10x | 0.4% | 10.1% | 90822/90824 | 2639862/2640054 | 345158/345350 |
+| Refine | f8 r30000 leaves 8 cap 4 | 6.92 | 6.40 | 0.92x | 6.0% | 1.2% | 273220/273222 | 8905502/8905694 | 446846/447038 |
+| Refine | f8 r30000 leaves 8 cap all | 13.05 | 12.45 | 0.95x | 3.2% | 1.8% | 516430/516432 | 17257531/17257723 | 582150/582342 |
+| Hidden | in6 r40000 hid 3 max 1 | 3.85 | 4.21 | 1.09x | 1.0% | 2.7% | 88165/88165 | 3348618/3348618 | 506078/506078 |
+| Hidden | in6 r40000 hid 3 max 2 | 3.99 | 4.63 | 1.16x | 1.3% | 5.2% | 88167/88167 | 3428806/3428806 | 583738/583738 |
+| Hidden | in6 r40000 hid 3 max all | 4.16 | 4.35 | 1.05x | 1.2% | 1.9% | 88169/88169 | 3508994/3508994 | 664022/664022 |
+
+The Linear workload rows ran at commit 1028e57, before the revert. Linear code
+is now identical to base, so those ratios are host noise.
+
+Median `head/base` per strategy: features 1.07x (0.97x to 1.24x), linear 0.92x
+(0.81x to 1.05x), oblique 1.00x (0.98x to 1.06x), refine 0.95x (0.92x to
+1.10x), hidden 1.09x (1.05x to 1.16x). Allocation counts move by at most 2 and
+peaks do not move, apart from refine's +192 bytes.
+
+Reading: partial selection helps where a large pool is cut down hard, and
+each path was kept or dropped on its own numbers.
+
+- Error-ranked features: retained. 1.11x to 20.60x, never slower; 2.1x to 20.6x
+  for pools of 64 or more (median 4.05x), and the whole sort buffer (up to 24 KB
+  at 1024 features) is no longer allocated.
+- Hidden columns and refine leaves: retained. Wins grow with pool size, for
+  example hidden 1.34x to 3.62x and refine 3.80x to 11.82x at n of 64 or more
+  with small caps. The slower rows are tiny pools costing a few tens of
+  nanoseconds, or caps near the full pool, where sorting the kept prefix
+  dominates (0.84x at hidden n = 64, keep 63).
+- Oblique candidates: retained. Stage 1 pools are 4 x count + 2 x (features - 1)
+  with keep = count, so about 30 or more once count is 4 and the sample has 8
+  or more features (4 x 4 + 2 x 7 = 30); 1.18x to 2.24x at n of 64 or more
+  with small k. It is slower only at n of 8 or fewer (0.59x to
+  0.86x, 0.06 to 0.12 microseconds per call, where the stable variant's
+  enumerate Vec costs more than the old in-place insertion sort). The `n = 4,
+  keep = 8` row takes the same path as `keep = n`, so its 0.59x with 26% spread
+  is noise. Stage 2 never binds. The enumerate Vec raises peak by 32768 bytes
+  (about 8%) at n = 4096.
+- Linear stumps: not retained (see below).
+- Enclosing workloads: within noise. The ranking is a negligible share (a few
+  microseconds against milliseconds of histogram, residual and search work),
+  and the head/base ratios above are not a credible measurement of the change:
+  the direction is inconsistent, the sizes (up to 1.24x) far exceed what the
+  operation savings could explain, and the two sides ran at different times on
+  a shared host. The reliable workload evidence is the allocation columns:
+  identical peaks, and counts that differ by at most 2. Operation-level gains
+  are realised only for large pools (thousands of candidates), which the
+  workloads here do not reach.
+
+Several of the sub-microsecond rows have 5% to 25% spread, so read them as "no
+gain" rather than as exact slowdowns.
+
+### Linear stumps: not retained
+
+The experiment partitioned the linear stump cap the same way. It is not kept.
+The only production caller (`run.rs`) always passes `keep =
+cfg.linear_leaf_conditions`, which is also the pool cap, so the stumps found
+never outnumber `keep` and partial selection never runs there. On tiny pools
+with `keep` below `n` the experiment was 0.46x to 0.61x (0.03 to 0.05
+microseconds per call), because the stable variant allocates an enumerate Vec
+(2 allocations, 416 to 1152 bytes, and +32768 bytes of peak at n = 4096) before
+it can partition. With no production path to gain and a measured slowdown, the
+original sort-then-truncate stays and `linear.rs` is unchanged from base.

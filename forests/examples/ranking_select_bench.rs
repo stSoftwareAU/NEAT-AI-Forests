@@ -1,7 +1,7 @@
-//! Operation-level benchmark for the five Issue #190 ranking sites.
+//! Operation-level benchmark for the four Issue #190 ranking sites.
 //!
 //! Each live `#[doc(hidden)]` function (`error_ranked_selection`,
-//! `rank_hidden_columns`, `rank_leaves`, `rank_linear_stumps`, `rank_by_gain`)
+//! `rank_hidden_columns`, `rank_leaves`, `rank_by_gain`)
 //! is timed against the frozen pre-change sort-then-truncate reference in
 //! `support/ranking_reference.rs` on synthetic fixed-seed inputs, across pool
 //! sizes and keep ratios, with tied scores throughout. Timings are indicative
@@ -26,15 +26,11 @@ use std::time::Instant;
 
 use clap::{Parser, ValueEnum};
 use neat_ai_forests::hidden::rank_hidden_columns;
-use neat_ai_forests::linear::rank_linear_stumps;
+use neat_ai_forests::oblique::ObliqueCandidate;
 use neat_ai_forests::oblique::rank_by_gain;
 use neat_ai_forests::patch::{Condition, Node, Term};
 use neat_ai_forests::refine::rank_leaves;
 use neat_ai_forests::strategies::error_ranked_selection;
-use neat_ai_forests::{
-    linear::{LinearStump, PoolCondition, PoolOrigin},
-    oblique::ObliqueCandidate,
-};
 
 #[path = "support/ranking_reference.rs"]
 mod reference;
@@ -112,7 +108,6 @@ enum Section {
     Features,
     Hidden,
     Leaves,
-    Linear,
     Oblique,
 }
 
@@ -372,53 +367,6 @@ fn leaves(cli: &Cli) {
     println!();
 }
 
-fn linear_stumps(rng: &mut Lcg, n: usize) -> Vec<LinearStump> {
-    (0..n)
-        .map(|i| LinearStump {
-            condition: PoolCondition {
-                // Few distinct (feature, bin, slope) keys, so full-key ties
-                // occur and push order must decide them.
-                feature: (rng.next() % 6) as usize,
-                bin: (rng.next() % 4) as usize,
-                origin: PoolOrigin::Stump,
-            },
-            slope_feature: (rng.next() % 3) as usize,
-            left: (rng.unit(), rng.unit()),
-            right: (rng.unit(), rng.unit()),
-            gain: rng.score(),
-            // The push index, so a reordering of tied entries is detected.
-            constant_gain: i as f64,
-            records: (1.0, 1.0),
-            shared: None,
-        })
-        .collect()
-}
-
-fn linear(cli: &Cli) {
-    print_header("rank_linear_stumps (stump count n, keep)");
-    let mut rng = Lcg(0x1155_aa55_0000_0002);
-    for n in sizes(cli, &[4, 8, 64, 512, 4096]) {
-        let found = linear_stumps(&mut rng, n);
-        for keep in keeps(n, true) {
-            row(
-                cli,
-                ("linear", n, keep),
-                &found,
-                |f| reference::rank_linear_stumps(f, keep),
-                |f| rank_linear_stumps(f, keep),
-                |a: &Vec<LinearStump>, b: &Vec<LinearStump>| {
-                    a == b
-                        && a.iter().zip(b).all(|(x, y)| {
-                            x.gain.to_bits() == y.gain.to_bits()
-                                && x.constant_gain.to_bits() == y.constant_gain.to_bits()
-                        })
-                },
-            );
-        }
-    }
-    println!();
-}
-
 fn oblique(cli: &Cli) {
     print_header("rank_by_gain (candidate count n, keep k)");
     let mut rng = Lcg(0x0b11_0b11_0000_0003);
@@ -478,9 +426,6 @@ fn main() {
     }
     if all || cli.section == Section::Leaves {
         leaves(&cli);
-    }
-    if all || cli.section == Section::Linear {
-        linear(&cli);
     }
     if all || cli.section == Section::Oblique {
         oblique(&cli);

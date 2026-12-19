@@ -1,9 +1,10 @@
 //! Frozen pre-Issue-#190 ranking logic (full stable sort, then truncate),
 //! kept as the differential oracle for the unit tests and the ranking
-//! benchmarks. These are verbatim copies of the code the five ranking sites
-//! ran before partial selection; they must not be edited to track live code.
+//! benchmarks. These are verbatim copies of the code the four ranking sites
+//! ran before partial selection (linear-stump ranking was evaluated and kept
+//! as is, so it has no copy here); they must not be edited to track live code.
 
-use super::{LinearStump, ObliqueCandidate};
+use super::ObliqueCandidate;
 
 /// `strategies::select_features`, error-ranked arm: the `keep` best features
 /// by explained score (ties to the lower index), returned in index order.
@@ -39,20 +40,6 @@ pub fn rank_leaves(ranked: &mut Vec<usize>, spread: &[f64], uuid: &[&str], leave
             .then_with(|| a.cmp(&b))
     });
     ranked.truncate(leaves);
-}
-
-/// `linear::search_linear_stumps`: gain, then condition feature and bin, then
-/// slope feature, capped at `keep`.
-pub fn rank_linear_stumps(mut found: Vec<LinearStump>, keep: usize) -> Vec<LinearStump> {
-    found.sort_by(|a, b| {
-        b.gain
-            .total_cmp(&a.gain)
-            .then(a.condition.feature.cmp(&b.condition.feature))
-            .then(a.condition.bin.cmp(&b.condition.bin))
-            .then(a.slope_feature.cmp(&b.slope_feature))
-    });
-    found.truncate(keep);
-    found
 }
 
 /// `oblique::search_oblique`, both stages: gain descending, capped at `k`.

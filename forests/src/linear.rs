@@ -361,21 +361,15 @@ pub fn search_linear_stumps(
             found.push(b);
         }
     }
-    Ok(rank_linear_stumps(found, keep))
-}
-
-/// Rank stumps by gain, then condition feature and bin, then slope feature,
-/// and keep the best `keep`.
-#[doc(hidden)]
-pub fn rank_linear_stumps(found: Vec<LinearStump>, keep: usize) -> Vec<LinearStump> {
-    // Conditions can repeat across pool origins, so ties must keep push order.
-    crate::select::top_k_stable_by(found, keep, |a, b| {
+    found.sort_by(|a, b| {
         b.gain
             .total_cmp(&a.gain)
             .then(a.condition.feature.cmp(&b.condition.feature))
             .then(a.condition.bin.cmp(&b.condition.bin))
             .then(a.slope_feature.cmp(&b.slope_feature))
-    })
+    });
+    found.truncate(keep);
+    Ok(found)
 }
 
 impl LinearStump {

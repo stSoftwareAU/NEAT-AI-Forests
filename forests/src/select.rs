@@ -9,7 +9,7 @@
 use std::cmp::Ordering;
 
 #[cfg(test)]
-use crate::{linear::LinearStump, oblique::ObliqueCandidate};
+use crate::oblique::ObliqueCandidate;
 
 /// Keep the best `k` items of `v` under `cmp`, in unspecified order.
 ///
@@ -477,7 +477,6 @@ mod tests {
 #[cfg(test)]
 mod differential {
     use super::*;
-    use crate::linear::{PoolCondition, PoolOrigin};
     use crate::patch::Node;
 
     /// Deterministic generator for the differential cases.
@@ -658,70 +657,6 @@ mod differential {
                 && leaves < order.len()
                 && spread[order[leaves - 1]].to_bits() == spread[order[leaves]].to_bits()
                 && uuid[order[leaves - 1]] == uuid[order[leaves]]
-            {
-                spanning += 1;
-            }
-        });
-        assert!(
-            spanning > 20,
-            "positive control: {spanning} full ties at the cutoff"
-        );
-    }
-
-    fn stump(g: &mut Gen, kind: usize, id: usize) -> LinearStump {
-        let origin = [
-            PoolOrigin::Stump,
-            PoolOrigin::Creature,
-            PoolOrigin::Median,
-            PoolOrigin::Zero,
-        ][g.below(4)];
-        LinearStump {
-            // Few distinct keys, so (feature, bin, slope) repeats across
-            // origins; `id` makes every stump distinguishable.
-            condition: PoolCondition {
-                feature: g.below(3),
-                bin: g.below(3),
-                origin,
-            },
-            slope_feature: g.below(2),
-            left: (id as f64, 0.5),
-            right: (-0.25, id as f64),
-            gain: g.score(kind),
-            constant_gain: 0.125,
-            records: (id as f64 + 1.0, 2.0),
-            shared: id.is_multiple_of(2).then_some(((1.0, 2.0, 3.0), id as f64)),
-        }
-    }
-
-    #[test]
-    fn rank_linear_stumps_matches_the_reference() {
-        let mut spanning = 0;
-        each_case(|g, len, kind, keep| {
-            let found: Vec<LinearStump> = (0..len).map(|i| stump(g, kind, i)).collect();
-            let want = reference::rank_linear_stumps(found.clone(), keep);
-            let got = crate::linear::rank_linear_stumps(found.clone(), keep);
-            let bits = |v: &[LinearStump]| {
-                v.iter()
-                    .map(|s| (s.gain.to_bits(), s.records.0.to_bits()))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(format!("{got:?}"), format!("{want:?}"));
-            assert_eq!(bits(&got), bits(&want), "len {len} kind {kind} keep {keep}");
-            let mut order = found;
-            order.sort_by(|a, b| {
-                b.gain
-                    .total_cmp(&a.gain)
-                    .then(a.condition.feature.cmp(&b.condition.feature))
-                    .then(a.condition.bin.cmp(&b.condition.bin))
-                    .then(a.slope_feature.cmp(&b.slope_feature))
-            });
-            if keep > 0
-                && keep < order.len()
-                && order[keep - 1].gain.to_bits() == order[keep].gain.to_bits()
-                && order[keep - 1].condition.feature == order[keep].condition.feature
-                && order[keep - 1].condition.bin == order[keep].condition.bin
-                && order[keep - 1].slope_feature == order[keep].slope_feature
-                && order[keep - 1].condition.origin != order[keep].condition.origin
             {
                 spanning += 1;
             }
