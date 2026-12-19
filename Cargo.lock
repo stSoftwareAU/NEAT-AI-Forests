@@ -241,8 +241,8 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "neat-ai-rebase"
-version = "0.1.29"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-Rebase?tag=v0.1.29#032b5cf01a27016d2375f143f5337290a30da9d2"
+version = "0.1.30"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-Rebase?tag=v0.1.30#bc4b514ed8df737a37bbeb0723289eac52c8f062"
 dependencies = [
  "clap",
  "neat-core",
@@ -253,13 +253,13 @@ dependencies = [
 
 [[package]]
 name = "neat-compact-f32"
-version = "0.46.13"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.46.13#0742ac0415223bada267ce8d5db349359da88d3c"
+version = "0.46.17"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.46.17#67c63ba17a58feee172d9700a576a5fcd8f95df5"
 
 [[package]]
 name = "neat-core"
-version = "0.46.13"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.46.13#0742ac0415223bada267ce8d5db349359da88d3c"
+version = "0.46.17"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.46.17#67c63ba17a58feee172d9700a576a5fcd8f95df5"
 dependencies = [
  "neat-compact-f32",
  "serde",
