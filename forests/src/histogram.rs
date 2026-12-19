@@ -1102,5 +1102,14 @@ mod tests {
         let bins: Vec<usize> = (0..6).map(|f| cache.bins(f)).collect();
         let set = HistogramSet::from_source(&src, &bins).unwrap();
         assert_matches_reference(&set, &|f, b| cache.threshold(f, b), "accumulated");
+        for w in [1usize, 2, 4] {
+            let threaded = HistogramSet::from_source_threads(&src, &bins, w).unwrap();
+            assert!(threaded == set, "threaded set differs for {w} workers");
+            assert_matches_reference(
+                &threaded,
+                &|f, b| cache.threshold(f, b),
+                &format!("accumulated, {w} workers"),
+            );
+        }
     }
 }

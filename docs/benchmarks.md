@@ -773,6 +773,21 @@ start.
 | 1024 | 256 | all | 2 | 32 | 2048 | 114309.2 | 42993.5 | 2.66x | 8.6% | 6.1% | 792085 | 781853 | 399360 | 303336 |
 | 1024 | 256 | all | 2 | n-1 | 2048 | 121604.2 | 44593.1 | 2.73x | 23.0% | 14.0% | 792085 | 781853 | 399360 | 303336 |
 
+Reading: a small `top_k` gains most (median about 2.8x uncapped, 1.7x capped).
+A near-full `top_k` with no cap is the weakest case, and some of those rows are
+slower (worst 0.67x to 0.72x, for example 64 features x 256 bins two-leaf `n-1`
+at 0.67x and 8 x 256 two-leaf `n-1` at 0.71x), because selection discards almost
+nothing before the final sort. The 0.72x row (64 x 16 two-leaf, cap 2, `top_k`
+32) is a capped small-`top_k` row with a high spread. The relative spread across
+5 repeats is high on this shared host. Production callers use a small `top_k`
+(16 by default in the run loop, `--top-k`) or take only the first stump of an
+unbounded `top_k` (`grow_tree`, refine, boosting). The tree workload, which is
+the unbounded case in production, fell from 134.8 ms to 101.8 ms median, with
+allocated bytes down 71% and peak down 44%. The enclosing histogram-build
+workload moves 0.98x to 1.13x, within noise, because accumulation dominates. The
+bench's printed old and new total-bytes columns are omitted from the table for
+width; run the command to see them.
+
 ### Workload: `from_source` plus `search_stumps`
 
 50,000 records, 64 bins, `top_k` 32, medians of 5 repeats (milliseconds). The

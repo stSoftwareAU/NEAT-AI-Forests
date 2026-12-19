@@ -7,8 +7,6 @@
 //! base commit). Timings are indicative and nothing gates on them; the only
 //! hard failure is the new and old outputs differing.
 //!
-//! Run with `cargo run --release --example stump_select_bench -- --repeats 5`.
-//!
 //! ```text
 //! cargo run --release --example stump_select_bench -- --repeats 5
 //! ```
