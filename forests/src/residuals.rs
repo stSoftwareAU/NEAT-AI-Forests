@@ -26,6 +26,12 @@
 //! residual    records×outputs f32 LE
 //! correction  records×outputs f32 LE
 //! ```
+//!
+//! Every value written is finite (Issue #194). JSON cannot carry NaN or
+//! infinity, so [`ResidualCache::write`] refuses a non-finite residual,
+//! correction or header statistic with [`ResidualError::NonFinite`], naming the
+//! record and output or the header field, and writes nothing;
+//! [`ResidualCache::read`] rejects a non-finite payload as corrupt.
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -102,11 +108,41 @@ pub struct ResidualMeta {
     /// Whole-corpus statistics per output.
     pub stats: Vec<ResidualStats>,
     /// Mean per-record MSE exactly as NEAT-AI-core defines it (parity proxy).
+    /// Non-finite when any residual is; such a cache is never written.
     pub local_mse: f64,
     /// `true` when the training format supplied sample weights (it never does today).
     pub has_sample_weights: bool,
     /// Unix seconds.
     pub created_at_unix: u64,
+}
+
+impl ResidualMeta {
+    /// The first header value that is NaN or infinite, by its JSON path.
+    fn non_finite_field(&self) -> Option<(String, f64)> {
+        let mut fields = vec![("localMse".to_string(), self.local_mse)];
+        for (j, s) in self.stats.iter().enumerate() {
+            for (name, v) in [
+                ("mean", s.mean),
+                ("variance", s.variance),
+                ("mae", s.mae),
+                ("sse", s.sse),
+                ("mse", s.mse),
+                ("correctionMse", s.correction_mse),
+                ("min", s.min),
+                ("max", s.max),
+                ("topPercentSseShare", s.top_percent_sse_share),
+            ] {
+                fields.push((format!("stats[{j}].{name}"), v));
+            }
+            for (k, &q) in s.abs_quantiles.iter().enumerate() {
+                fields.push((format!("stats[{j}].absQuantiles[{k}]"), q));
+            }
+            for (k, &(_, r)) in s.top_records.iter().enumerate() {
+                fields.push((format!("stats[{j}].topRecords[{k}]"), f64::from(r)));
+            }
+        }
+        fields.into_iter().find(|(_, v)| !v.is_finite())
+    }
 }
 
 /// Residuals for every record of the corpus under one incumbent.
@@ -129,6 +165,9 @@ pub enum ResidualError {
     Corrupt(String),
     /// Sidecar for a different incumbent/corpus.
     Stale(String),
+    /// A residual or header value that is NaN or infinite (Issue #194).
+    /// The sidecar's JSON header cannot carry one, so it is refused, not written.
+    NonFinite(String),
     /// Creature/corpus failure.
     Other(String),
 }
@@ -139,6 +178,7 @@ impl fmt::Display for ResidualError {
             Self::Io(p, e) => write!(f, "{}: {e}", p.display()),
             Self::Corrupt(m) => write!(f, "residual cache corrupt: {m}"),
             Self::Stale(m) => write!(f, "residual cache stale: {m}"),
+            Self::NonFinite(m) => write!(f, "residual cache refused: {m}"),
             Self::Other(m) => write!(f, "{m}"),
         }
     }
@@ -410,8 +450,59 @@ impl ResidualCache {
             .collect()
     }
 
+    /// The first residual or correction that is NaN or infinite, named by
+    /// record and output, with how many records of each output have one.
+    fn non_finite_payload(&self) -> Option<String> {
+        let outputs = self.meta.output_count.max(1);
+        let (i, (array, value)) = self
+            .residual
+            .iter()
+            .zip(&self.correction)
+            .enumerate()
+            .flat_map(|(i, (&r, &c))| [(i, ("residual", r)), (i, ("correction", c))])
+            .find(|(_, (_, v))| !v.is_finite())?;
+        let mut per_output = vec![0u64; outputs];
+        for (k, (r, c)) in self.residual.iter().zip(&self.correction).enumerate() {
+            if !r.is_finite() || !c.is_finite() {
+                per_output[k % outputs] += 1;
+            }
+        }
+        let records = self.residual.len() / outputs;
+        let counts: Vec<String> = per_output
+            .iter()
+            .enumerate()
+            .filter(|&(_, &n)| n > 0)
+            .map(|(j, n)| format!("{n} of {records} records on output {j}"))
+            .collect();
+        Some(format!(
+            "record {} output {}: {array} {value} is not finite; a non-finite residual or \
+             correction in {} (a target, an incumbent output or its pre-squash value is NaN \
+             or infinite)",
+            i / outputs,
+            i % outputs,
+            counts.join(", ")
+        ))
+    }
+
     /// Serialise to `path` atomically.
+    ///
+    /// Refuses with [`ResidualError::NonFinite`], writing nothing, when any
+    /// residual, correction or header statistic is NaN or infinite (Issue
+    /// #194): the JSON header cannot carry such a value, so the sidecar could
+    /// never be read back, and the authoritative scorer refuses a non-finite
+    /// error too.
     pub fn write(&self, path: &Path) -> Result<(), ResidualError> {
+        let refused = self.non_finite_payload().or_else(|| {
+            self.meta
+                .non_finite_field()
+                .map(|(field, v)| format!("header field {field} is {v}, which JSON cannot carry"))
+        });
+        if let Some(m) = refused {
+            return Err(ResidualError::NonFinite(format!(
+                "{m}; not writing {}",
+                path.display()
+            )));
+        }
         let tmp = path.with_extension("cache.tmp");
         let json =
             serde_json::to_vec(&self.meta).map_err(|e| ResidualError::Corrupt(e.to_string()))?;
@@ -472,11 +563,17 @@ impl ResidualCache {
                 .map(|c| f32::from_le_bytes(*c))
                 .collect::<Vec<f32>>()
         };
-        Ok(Self {
+        let cache = Self {
             meta,
             residual: read(&body[..n * 4]),
             correction: read(&body[n * 4..]),
-        })
+        };
+        // `write` never persists one (Issue #194); a sidecar that holds one
+        // anyway is not reused.
+        if let Some(m) = cache.non_finite_payload() {
+            return Err(corrupt(&m));
+        }
+        Ok(cache)
     }
 
     /// Check the sidecar belongs to `incumbent` × `corpus`.
@@ -950,9 +1047,8 @@ mod differential {
 
     /// The sidecar written from a cold build reads back with the same
     /// statistics, bit for bit, and a warm hit returns them unchanged.
-    /// (Finite residuals only: a non-finite residual makes `local_mse`
-    /// non-finite, which JSON cannot carry, so such a sidecar is never reused.
-    /// That predates Issue #188.)
+    /// (Finite residuals only: a non-finite residual is refused when the
+    /// sidecar is written, Issue #194, which the `non_finite` tests cover.)
     #[test]
     fn residual_cache_round_trips_the_reference_statistics() {
         let (tmp, inc, corpus) = corpus_dir(false);
@@ -965,6 +1061,256 @@ mod differential {
         for c in [&reused, &reread] {
             assert_eq!(live_bits(c), want);
             assert!(c.residual == built.residual && c.correction == built.correction);
+        }
+    }
+}
+
+/// Issue #194 — a non-finite residual or header value is refused when the
+/// sidecar is written, and refused again if one is ever read, so no sidecar
+/// that cannot be read back is ever persisted.
+#[cfg(test)]
+mod non_finite {
+    use super::*;
+    use crate::corpus::{corpus_info, write_bin_file};
+    use crate::graft::fixtures::identity_creature;
+
+    /// Eight records, two outputs, identity creature: residual = target − input.
+    /// `target(record, output)` overrides the finite default target.
+    fn corpus(
+        target: impl Fn(usize, usize) -> Option<f32>,
+    ) -> (tempfile::TempDir, Incumbent, CorpusInfo) {
+        let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..8)
+            .map(|i| {
+                let x = vec![i as f32 * 0.5, 1.0 - i as f32 * 0.25];
+                let t = (0..2)
+                    .map(|j| target(i, j).unwrap_or(x[j] + 0.125 * (j as f32 + 1.0)))
+                    .collect();
+                (x, t)
+            })
+            .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        write_bin_file(&tmp.path().join("0.bin"), &recs).unwrap();
+        let inc = Incumbent::from_creature(identity_creature(2, 2), "t").unwrap();
+        let corpus = corpus_info(tmp.path(), &TrainingDataConfig::new(2, 2)).unwrap();
+        (tmp, inc, corpus)
+    }
+
+    fn refusal(r: Result<ResidualCache, ResidualError>) -> String {
+        match r {
+            Err(ResidualError::NonFinite(m)) => m,
+            Err(e) => panic!("expected a non-finite refusal, got {e}"),
+            Ok(c) => panic!(
+                "expected a non-finite refusal, got a cache (localMse {})",
+                c.meta.local_mse
+            ),
+        }
+    }
+
+    /// Every repeated `ensure_residual_cache` call refuses with the same
+    /// named record, and nothing is left on disk for a later call to trip on.
+    fn assert_refused_twice(
+        target: impl Fn(usize, usize) -> Option<f32>,
+        wants: &[&str],
+    ) -> (tempfile::TempDir, Incumbent, CorpusInfo) {
+        let (tmp, inc, corpus) = corpus(target);
+        let cache_dir = tmp.path().join("cache");
+        let path = cache_path(&cache_dir, &inc);
+        let first = refusal(ensure_residual_cache(
+            &inc,
+            tmp.path(),
+            &cache_dir,
+            &corpus,
+            3,
+            2,
+        ));
+        for want in wants {
+            assert!(first.contains(want), "`{want}` missing from: {first}");
+        }
+        assert!(!path.exists(), "an unreadable sidecar was persisted");
+        assert!(!path.with_extension("cache.tmp").exists());
+        let second = refusal(ensure_residual_cache(
+            &inc,
+            tmp.path(),
+            &cache_dir,
+            &corpus,
+            3,
+            2,
+        ));
+        assert_eq!(second, first);
+        assert!(!path.exists());
+        (tmp, inc, corpus)
+    }
+
+    #[test]
+    fn mixed_finite_and_non_finite_residuals_are_refused_by_name() {
+        let (tmp, inc, corpus) = assert_refused_twice(
+            |i, j| match (i, j) {
+                (3, 0) => Some(f32::NAN),
+                (5, 0) => Some(f32::INFINITY),
+                (6, 1) => Some(f32::NEG_INFINITY),
+                _ => None,
+            },
+            &[
+                "record 3 output 0",
+                "residual NaN",
+                "2 of 8 records on output 0",
+                "1 of 8 records on output 1",
+            ],
+        );
+        // The in-memory diagnostics still count the records the write refuses.
+        let cache = compute_residuals(&inc, tmp.path(), &corpus, 3, 2).unwrap();
+        assert_eq!(cache.meta.stats[0].non_finite, 2);
+        assert_eq!(cache.meta.stats[1].non_finite, 1);
+        assert!(!cache.meta.local_mse.is_finite());
+    }
+
+    #[test]
+    fn an_all_invalid_output_is_refused_by_name() {
+        let (tmp, inc, corpus) = assert_refused_twice(
+            |i, j| (j == 1).then_some(if i % 2 == 0 { f32::NAN } else { f32::INFINITY }),
+            &[
+                "record 0 output 1",
+                "residual NaN",
+                "8 of 8 records on output 1",
+            ],
+        );
+        let cache = compute_residuals(&inc, tmp.path(), &corpus, 3, 2).unwrap();
+        assert_eq!(cache.meta.stats[0].non_finite, 0);
+        assert_eq!(cache.meta.stats[1].non_finite, 8);
+        assert!(!cache.meta.stats[1].min.is_finite());
+    }
+
+    /// The finite control: the same corpus round-trips and is reused.
+    fn finite_cache() -> (tempfile::TempDir, ResidualCache) {
+        let (tmp, inc, corpus) = corpus(|_, _| None);
+        let cache_dir = tmp.path().join("cache");
+        let built = ensure_residual_cache(&inc, tmp.path(), &cache_dir, &corpus, 3, 2).unwrap();
+        let path = cache_path(&cache_dir, &inc);
+        assert_eq!(ResidualCache::read(&path).unwrap(), built);
+        assert_eq!(
+            ensure_residual_cache(&inc, tmp.path(), &cache_dir, &corpus, 3, 2).unwrap(),
+            built
+        );
+        (tmp, built)
+    }
+
+    #[test]
+    fn write_refuses_a_non_finite_payload_value_by_record() {
+        let (tmp, built) = finite_cache();
+        // (array, index, value, wanted fragments); the residual is named first
+        // when both arrays are bad at one index.
+        let cases: [(&str, usize, f32, [&str; 2]); 3] = [
+            (
+                "residual",
+                5,
+                f32::NAN,
+                [
+                    "record 2 output 1: residual NaN",
+                    "in 1 of 8 records on output 1 (",
+                ],
+            ),
+            (
+                "correction",
+                6,
+                f32::INFINITY,
+                [
+                    "record 3 output 0: correction inf",
+                    "in 1 of 8 records on output 0 (",
+                ],
+            ),
+            (
+                "both",
+                3,
+                f32::NEG_INFINITY,
+                [
+                    "record 1 output 1: residual -inf",
+                    "in 1 of 8 records on output 1 (",
+                ],
+            ),
+        ];
+        for (array, index, value, wants) in cases {
+            let mut bad = built.clone();
+            if array != "correction" {
+                bad.residual[index] = value;
+            }
+            if array != "residual" {
+                bad.correction[index] = value;
+            }
+            let path = tmp.path().join(format!("{array}.cache"));
+            let m = refusal(bad.write(&path).map(|()| bad.clone()));
+            for want in wants {
+                assert!(m.contains(want), "`{want}` missing from: {m}");
+            }
+            assert!(!path.exists() && !path.with_extension("cache.tmp").exists());
+        }
+    }
+
+    #[test]
+    fn write_refuses_every_non_finite_header_field_by_name() {
+        let (tmp, built) = finite_cache();
+        type Set = fn(&mut ResidualMeta);
+        let cases: [(&str, Set); 16] = [
+            ("localMse", |m| m.local_mse = f64::NAN),
+            ("stats[1].mean", |m| m.stats[1].mean = f64::NAN),
+            ("stats[1].variance", |m| m.stats[1].variance = f64::INFINITY),
+            ("stats[1].mae", |m| m.stats[1].mae = f64::NAN),
+            ("stats[1].sse", |m| m.stats[1].sse = f64::INFINITY),
+            ("stats[1].mse", |m| m.stats[1].mse = f64::NAN),
+            ("stats[1].correctionMse", |m| {
+                m.stats[1].correction_mse = f64::INFINITY
+            }),
+            ("stats[1].min", |m| m.stats[1].min = f64::INFINITY),
+            ("stats[1].max", |m| m.stats[1].max = f64::NEG_INFINITY),
+            ("stats[1].absQuantiles[0]", |m| {
+                m.stats[1].abs_quantiles[0] = f64::NAN
+            }),
+            ("stats[1].absQuantiles[1]", |m| {
+                m.stats[1].abs_quantiles[1] = f64::NAN
+            }),
+            ("stats[1].absQuantiles[2]", |m| {
+                m.stats[1].abs_quantiles[2] = f64::NAN
+            }),
+            ("stats[1].absQuantiles[3]", |m| {
+                m.stats[1].abs_quantiles[3] = f64::NAN
+            }),
+            ("stats[1].topPercentSseShare", |m| {
+                m.stats[1].top_percent_sse_share = f64::NAN
+            }),
+            ("stats[1].topRecords[2]", |m| {
+                m.stats[1].top_records[2].1 = f32::NAN
+            }),
+            ("stats[0].min", |m| m.stats[0].min = f64::NEG_INFINITY),
+        ];
+        for (field, set) in cases {
+            let mut bad = built.clone();
+            set(&mut bad.meta);
+            let path = tmp.path().join("field.cache");
+            let m = refusal(bad.write(&path).map(|()| bad.clone()));
+            assert!(
+                m.contains(&format!("header field {field} ")),
+                "{field}: {m}"
+            );
+            assert!(!path.exists() && !path.with_extension("cache.tmp").exists());
+        }
+    }
+
+    #[test]
+    fn read_rejects_a_non_finite_payload_as_corrupt() {
+        let (tmp, built) = finite_cache();
+        let path = tmp.path().join("ok.cache");
+        built.write(&path).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let json_len = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+        let n = built.residual.len();
+        // Correction of record 4, output 1.
+        let at = 12 + json_len + (n + 4 * 2 + 1) * 4;
+        bytes[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+        match ResidualCache::read(&path) {
+            Err(ResidualError::Corrupt(m)) => {
+                assert!(m.contains("record 4 output 1: correction NaN"), "{m}");
+            }
+            other => panic!("expected Corrupt, got {other:?}"),
         }
     }
 }

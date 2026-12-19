@@ -76,3 +76,21 @@ the output-space residual.
 
 **Invalidation.** Keyed by incumbent checksum × corpus identity; an accepted
 winner has a new checksum, so its residuals are recomputed by construction.
+
+**Non-finite values (Issue #194).** Every value in the sidecar is finite.
+JSON has no NaN or infinity, so a header holding one would be written as
+`null` and never read back. A NaN or infinite target or incumbent output gives
+a non-finite residual, and with it a non-finite `localMse` (and, when every
+record of an output is invalid, infinite `min`/`max`). `ResidualCache::write`
+therefore refuses, writing nothing, when any residual, correction or header
+statistic is NaN or infinite. The error names the first record and output, or
+the header field (for example `stats[1].min`), and counts the affected records
+of each output. `ensure_residual_cache` returns that error instead of
+persisting a sidecar, so the run stops before the baseline; the authoritative
+scorer refuses a non-finite error too. A sidecar whose payload holds a
+non-finite value anyway is rejected on read as corrupt and rebuilt. The format
+and algorithm versions are unchanged: no sidecar that could be read before
+holds such a value, so none is invalidated. `compute_residuals` still returns
+the in-memory statistics, with `nonFinite` counting the affected records, for
+diagnostics. `establish_baseline` refuses a non-finite local MSE, which every
+`>` tolerance comparison would otherwise pass as verified.
