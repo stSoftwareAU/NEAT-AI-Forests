@@ -595,7 +595,7 @@ pub fn brute_force_best_stump(
 
 #[cfg(test)]
 #[path = "../examples/support/search_stumps_reference.rs"]
-mod reference;
+pub(crate) mod reference;
 
 #[cfg(test)]
 mod tests {

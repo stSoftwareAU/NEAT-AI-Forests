@@ -9,8 +9,9 @@ by `rank_order`. Both selections go through one private helper, `keep_best`,
 which handles `k == 0`, `len == k` and oversized `k` (`usize::MAX`). Output
 stays bit-identical to the pre-change function. A frozen copy of that function
 backs the differential tests and the new `stump_select_bench` release
-benchmark. Scorer-level scores were not compared (see Acceptance Criteria).
-Part of #189.
+benchmark. A live differential test also runs that frozen copy through tree
+growth, patch expansion, grafting and candidate scoring, bit for bit.
+Closes #189.
 
 ## Spec
 
@@ -110,7 +111,7 @@ Repeated tree expansion (`grow_tree`, 15 trees per run):
 
 <!-- vibe-spec-review inputs="diff+issue-body" -->
 
-- **partial** — Add deterministic Rust differential tests against the
+- **met** — Add deterministic Rust differential tests against the
   pre-change implementation kept in test or benchmark code. Compare every
   ordered stump field, thresholds, corrections, gains and resulting tree
   patches and scores. Include default k=32, all cap combinations, repeated
@@ -121,10 +122,10 @@ Repeated tree expansion (`grow_tree`, 15 trees per run):
   suite. — evidence: `forests/src/histogram.rs::selection_matches_the_reference_on_a_synthetic_histogram`,
   `forests/src/histogram.rs::selection_matches_the_reference_on_accumulated_histograms`
   (worker counts 1/2/4), `forests/src/tree.rs::grown_trees_match_the_pre_issue_189_digest`,
-  and `./quality.sh`, which passed — reviewer: partial — reason: tree patches
-  and their gains are compared through a digest captured from the pre-change
-  code, not a live old-against-new run. Scorer-level scores of grafted patches
-  are not compared. `search_stumps` has no error path to compare.
+  `forests/src/tree.rs::trees_patches_and_scores_match_the_reference_live`
+  (live old-against-new trees, `grow_tree` errors, patches, discards and
+  grafted-candidate SSE scores), and `./quality.sh`, which passed —
+  reviewer: met
 - **met** — Add a reproducible release-mode Rust benchmark using synthetic
   fixtures. Vary features from 8 to 1,024, bins from 16 to 256, all three
   kinds, caps off/on and small versus near-full k. Include repeated tree
@@ -183,14 +184,34 @@ Repeated tree expansion (`grow_tree`, 15 trees per run):
   It covers 72 `grow_tree` runs (depths 1–3, both growth policies, three roots,
   two control sets) against a digest captured on the unchanged code. A
   positive control asserts a tree of depth ≥ 2.
+- Added `trees_patches_and_scores_match_the_reference_live` in
+  `forests/src/tree.rs`. `grow_tree` now delegates to a private
+  `grow_tree_with(search, …)`, so the test can grow each tree twice: once
+  with the live `search_stumps` and once with the frozen reference. Both runs
+  use the same inputs, seed, worker count (1, 2 and 4) and `cpu` backend.
+  The fixture has a constant column, a duplicated column (exact ties) and a
+  few-valued column. The matrix covers kinds (all, repeated
+  `[TwoLeaf, LeftOnly, TwoLeaf]`), caps {0, 1, 2, MAX} and `top_k`
+  {32 (default), 1, 3, MAX}, plus both growth policies to depth 3 with
+  unconstrained, ranked and fixed roots. At each stage it asserts exact
+  equality of stumps (every field, floats as bits), roots, grown trees (Debug
+  output, JSON and every float's bits), `grow_tree` errors from a failing
+  source, `expand_discoveries` patches, `generate_candidates` discards, and
+  candidate ids with the f64 bits of each grafted creature's SSE score.
+  The red-check swapped in a wrong tie-break (feature order reversed) in
+  `search_stumps`. With the earlier assertions disabled one at a time, the
+  roots, trees, patches and scores assertions each failed on their own.
+  The production scorer is an external binary, so scores here are the
+  in-crate SSE of the grafted creature.
 - These tests pin unchanged output. They pass against the base code by design,
   and the digest was captured there.
 - The existing brute-force oracle tests are untouched. No existing test was
   edited.
-- `./quality.sh < /dev/null` passed on commit `8fd56a2` and again on the final
-  code commit `40be811` ("All quality checks passed!", lib 313 passed).
+- `./quality.sh < /dev/null` passed on commit `8fd56a2`, on `40be811`
+  (lib 313 passed), and again with the live differential test in the tree
+  ("All quality checks passed!", lib 314 passed).
 
-Not done: scorer-level score comparison (above), and a quiet-machine timing
-run (Owner step).
+Not done: a quiet-machine timing run (Owner step). The external scorer binary
+is not run in unit tests.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
