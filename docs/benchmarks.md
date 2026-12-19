@@ -1065,7 +1065,7 @@ each path was kept or dropped on its own numbers.
   possibly refine. The ranking is a negligible share (a few microseconds
   against milliseconds of histogram, residual and search work). In the
   interleaved runs, features (median 0.96x), hidden (0.96x), oblique (0.98x)
-  and the whole-iteration totals (0.93x to 0.98x) sit within the 0.85x to 1.06x
+  and the selected-stage totals (0.93x to 0.98x) sit within the 0.85x to 1.06x
   spread that identical linear code shows, with no direction. Refine is the one
   exception: all three rows are above 1.00x (1.12x, 1.05x, 1.02x; median 1.05x),
   while no other strategy has more than two rows above 1.05x. The 1.05x and

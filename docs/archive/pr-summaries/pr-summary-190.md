@@ -12,7 +12,9 @@ The shared rule lives in a new `forests/src/select.rs` (`keep_best_by`,
 `top_k_by`, `top_k_stable_by`). `histogram::keep_best` (Issue #189) now
 delegates to `keep_best_by`. Output is bit-identical to the old stable sort
 plus truncate. Linear-stump ranking was measured and left as it was, because
-its only caller never keeps fewer stumps than it finds. Part of #190.
+its only caller never keeps fewer stumps than it finds.
+
+Part of #190
 
 ## Spec
 

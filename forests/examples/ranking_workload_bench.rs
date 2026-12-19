@@ -5,8 +5,9 @@
 //! synthetic, fixed-seed fixture: `features` (`build_search_set` with
 //! error-ranked feature selection), `linear` (`search_linear_stumps`),
 //! `oblique` (`search_oblique`), `refine` (`search_refinements`) and `hidden`
-//! (`append_hidden_columns`). The `full` section times one whole search
-//! iteration per row, stage by stage, on one fixed-seed corpus. Only public APIs that exist on the base branch are
+//! (`append_hidden_columns`). The `full` section times five selected
+//! search stages per row, stage by stage, on one fixed-seed corpus; it leaves
+//! out `raw_sample` and `search_linear_stumps`, so it is not full search timing. Only public APIs that exist on the base branch are
 //! used, so the identical file runs before and after a change. Fixture building
 //! and per-run setup sit outside the timed region, and allocations are counted
 //! for one extra timed-call-only run. Timings are indicative, depend on the
@@ -525,7 +526,7 @@ fn hidden_section(cli: &Cli) {
 }
 
 fn full_section(cli: &Cli) {
-    println!("## Full: one whole search iteration, stage by stage\n");
+    println!("## Full: five selected search stages (not a full search), stage by stage\n");
     let raw = RAW.load(Relaxed);
     println!(
         "| features | records | kept | build_search_set ms | append_hidden_columns ms | stumps ms | search_oblique ms | search_refinements ms | total med ms | total min ms | total max ms | rsd |{}",
