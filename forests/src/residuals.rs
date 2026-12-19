@@ -283,7 +283,17 @@ pub fn compute_residuals(
     })
 }
 
-fn stats_for(residual: &[f32], correction: &[f32], outputs: usize, j: usize) -> ResidualStats {
+/// Per-output statistics of column `j` of the `records × outputs` arrays.
+///
+/// The |residual| ranking (descending magnitude, ties to the lower record
+/// index) is never sorted in full (Issue #188). Each quantile rank past the
+/// retained prefix is selected, largest rank first, inside the range the
+/// previous selection left in front of it; the prefix the top records and the
+/// top-1 % SSE share read is then cut and ordered. Every field is
+/// bit-identical to the full sort it replaced, which
+/// `examples/support/residual_stats_reference.rs` keeps as the oracle.
+#[doc(hidden)]
+pub fn stats_for(residual: &[f32], correction: &[f32], outputs: usize, j: usize) -> ResidualStats {
     let vals: Vec<f32> = residual.iter().skip(j).step_by(outputs).copied().collect();
     let cors: Vec<f32> = correction
         .iter()
@@ -327,19 +337,34 @@ fn stats_for(residual: &[f32], correction: &[f32], outputs: usize, j: usize) -> 
     st.mse = sse / n;
     st.correction_mse = csse / n;
     let sigma = st.variance.sqrt();
-    let mut abs: Vec<(f32, u64)> = vals
-        .iter()
-        .enumerate()
-        .filter(|(_, v)| v.is_finite())
-        .map(|(i, v)| (v.abs(), i as u64))
-        .collect();
-    abs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    // Sized up front: a filtered collect would regrow and copy the vector.
+    let mut abs: Vec<(f32, u64)> = Vec::with_capacity(vals.len() - st.non_finite as usize);
+    abs.extend(
+        vals.iter()
+            .enumerate()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(i, v)| (v.abs(), i as u64)),
+    );
+    // A total order: magnitudes are finite and non-negative, record indices
+    // unique, so selection reproduces the stable full sort exactly.
+    let by_magnitude = |a: &(f32, u64), b: &(f32, u64)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+    let m = abs.len();
+    let top1 = (m / 100).max(1);
+    let prefix = m.min(top1.max(TOP_TAIL_RECORDS));
+    let rank = |p: f64| -> usize {
+        let k = ((1.0 - p) * (m - 1) as f64).round() as usize;
+        k.min(m - 1)
+    };
+    if m > 0 {
+        // Ascending ranks: p999 is nearest the largest magnitude.
+        let ranks = [0.999, 0.99, 0.9, 0.5].map(rank);
+        crate::select::order_prefix_and_ranks_by(&mut abs, prefix, &ranks, by_magnitude);
+    }
     let q = |p: f64| -> f64 {
-        if abs.is_empty() {
+        if m == 0 {
             return 0.0;
         }
-        let k = ((1.0 - p) * (abs.len() - 1) as f64).round() as usize;
-        f64::from(abs[k.min(abs.len() - 1)].0)
+        f64::from(abs[rank(p)].0)
     };
     st.abs_quantiles = [q(0.5), q(0.9), q(0.99), q(0.999)];
     st.tail_counts = [
@@ -350,7 +375,6 @@ fn stats_for(residual: &[f32], correction: &[f32], outputs: usize, j: usize) -> 
             .filter(|(a, _)| f64::from(*a) > 3.0 * sigma)
             .count() as u64,
     ];
-    let top1 = (abs.len() / 100).max(1);
     let top_sse: f64 = abs
         .iter()
         .take(top1)
@@ -515,6 +539,11 @@ pub fn ensure_residual_cache(
     Ok(cache)
 }
 
+/// The frozen pre-#188 `stats_for`: the differential oracle.
+#[cfg(test)]
+#[path = "../examples/support/residual_stats_reference.rs"]
+mod reference;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,5 +665,306 @@ mod tests {
             }),
             Err(ResidualError::Corrupt(_))
         ));
+    }
+}
+
+/// Issue #188 — the live statistics must equal the frozen full-sort reference
+/// bit for bit.
+#[cfg(test)]
+mod differential {
+    use super::*;
+    use crate::corpus::{corpus_info, write_bin_file};
+    use crate::graft::fixtures::identity_creature;
+
+    /// Every field of `s` as integers, floats as their bit patterns.
+    fn bits(s: &ResidualStats) -> Vec<u64> {
+        let mut v = vec![
+            s.count,
+            s.mean.to_bits(),
+            s.variance.to_bits(),
+            s.mae.to_bits(),
+            s.sse.to_bits(),
+            s.mse.to_bits(),
+            s.correction_mse.to_bits(),
+            s.min.to_bits(),
+            s.max.to_bits(),
+        ];
+        v.extend(s.abs_quantiles.iter().map(|q| q.to_bits()));
+        v.extend(s.tail_counts);
+        v.push(s.top_percent_sse_share.to_bits());
+        v.push(s.top_records.len() as u64);
+        for &(i, r) in &s.top_records {
+            v.push(i);
+            v.push(u64::from(r.to_bits()));
+        }
+        v.push(s.non_finite);
+        v
+    }
+
+    struct Gen(u64);
+
+    impl Gen {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 24
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn unit(&mut self) -> f32 {
+            (self.below(1 << 24) as f32) / (1u64 << 23) as f32 - 1.0
+        }
+        /// One residual of `kind`.
+        fn value(&mut self, kind: usize) -> f32 {
+            match kind {
+                // Distinct.
+                0 => self.unit() * 3.0,
+                // Heavy ties, both zeros, both signs.
+                1 => [-1.0, 1.0, 0.5, -0.5, 0.0, -0.0][self.below(6) as usize],
+                // Skewed: mostly tiny, a heavy tail, many exact repeats.
+                2 => {
+                    let u = self.unit();
+                    if self.below(50) == 0 {
+                        u * 1e3
+                    } else {
+                        (u * u * u * u * u * 16.0).round() / 16.0
+                    }
+                }
+                // Distinct with NaNs and infinities sprinkled in.
+                3 => match self.below(7) {
+                    0 => f32::NAN,
+                    1 => f32::INFINITY,
+                    2 => f32::NEG_INFINITY,
+                    _ => self.unit(),
+                },
+                // Nothing valid.
+                4 => [f32::NAN, f32::INFINITY, f32::NEG_INFINITY][self.below(3) as usize],
+                // Signed zeros against two ties.
+                5 => [0.0, -0.0, 2.0, -2.0][self.below(4) as usize],
+                // Forty binary orders of magnitude, so the order the top-1 %
+                // SSE is summed in shows in its bits.
+                _ => self.unit() * (2f32).powi(self.below(40) as i32 - 20),
+            }
+        }
+    }
+
+    const KINDS: usize = 7;
+
+    /// `records × outputs` residuals and corrections, one kind per output.
+    fn columns(g: &mut Gen, records: usize, outputs: usize, kind: usize) -> (Vec<f32>, Vec<f32>) {
+        let mut residual = Vec::with_capacity(records * outputs);
+        let mut correction = Vec::with_capacity(records * outputs);
+        for _ in 0..records {
+            for j in 0..outputs {
+                let r = g.value((kind + j) % KINDS);
+                residual.push(r);
+                correction.push(if g.below(3) == 0 { r } else { g.unit() });
+            }
+        }
+        (residual, correction)
+    }
+
+    /// Lengths around the 32-record floor, the 1 % share (100, 3200) and the
+    /// point where a quantile rank first falls past the retained prefix.
+    /// The last two leave the top-1 % share hundreds of ranks past the 32
+    /// top records.
+    const LENGTHS: [usize; 35] = [
+        0, 1, 2, 3, 4, 5, 7, 31, 32, 33, 63, 64, 65, 99, 100, 101, 199, 200, 201, 316, 317, 1000,
+        3199, 3200, 3201, 3250, 3251, 3252, 3299, 3300, 3301, 6401, 12_345, 25_600, 51_234,
+    ];
+
+    fn quantile_rank(m: usize, p: f64) -> usize {
+        ((1.0 - p) * (m - 1) as f64).round() as usize
+    }
+
+    #[test]
+    fn stats_match_the_pre_issue_188_reference() {
+        let mut compared = 0;
+        let mut rank_past_prefix = 0;
+        let mut repeated_rank = 0;
+        let mut tie_across_prefix = 0;
+        let mut share_past_floor = 0;
+        let mut share_order_visible = 0;
+        let mut mixed_invalid = 0;
+        let mut all_invalid = 0;
+        for seed in [1u64, 2] {
+            for &len in &LENGTHS {
+                for outputs in [1usize, 2, 3] {
+                    for kind in 0..KINDS {
+                        if len > 3300 && (outputs > 1 || seed > 1) {
+                            continue;
+                        }
+                        let mut g = Gen(seed * 1_000_003 + len as u64 * 31 + kind as u64);
+                        let (residual, correction) = columns(&mut g, len, outputs, kind);
+                        for j in 0..outputs {
+                            let want = reference::stats_for(&residual, &correction, outputs, j);
+                            let got = stats_for(&residual, &correction, outputs, j);
+                            assert_eq!(
+                                bits(&got),
+                                bits(&want),
+                                "seed {seed} len {len} outputs {outputs} kind {kind} output {j}"
+                            );
+                            compared += 1;
+
+                            let mut abs: Vec<(f32, u64)> = residual
+                                .iter()
+                                .skip(j)
+                                .step_by(outputs)
+                                .enumerate()
+                                .filter(|(_, v)| v.is_finite())
+                                .map(|(i, v)| (v.abs(), i as u64))
+                                .collect();
+                            let m = abs.len();
+                            if want.non_finite > 0 && m > 0 {
+                                mixed_invalid += 1;
+                            }
+                            if want.non_finite > 0 && m == 0 {
+                                all_invalid += 1;
+                            }
+                            if m == 0 {
+                                continue;
+                            }
+                            abs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+                            let prefix = m.min((m / 100).max(TOP_TAIL_RECORDS));
+                            let ranks = [0.5, 0.9, 0.99, 0.999].map(|p| quantile_rank(m, p));
+                            if ranks.iter().any(|&k| k >= prefix) {
+                                rank_past_prefix += 1;
+                            }
+                            if ranks.windows(2).any(|w| w[0] == w[1]) {
+                                repeated_rank += 1;
+                            }
+                            if prefix < m && abs[prefix - 1].0 == abs[prefix].0 {
+                                tie_across_prefix += 1;
+                            }
+                            let top1 = (m / 100).max(1);
+                            if top1 > TOP_TAIL_RECORDS {
+                                share_past_floor += 1;
+                                // The same squares summed in another order
+                                // give other bits, so the test sees order.
+                                let square = |&(a, _): &(f32, u64)| f64::from(a) * f64::from(a);
+                                let forward: f64 = abs[..top1].iter().map(square).sum();
+                                let backward: f64 = abs[..top1].iter().rev().map(square).sum();
+                                if forward.to_bits() != backward.to_bits() {
+                                    share_order_visible += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Positive controls: every branch of the selection was exercised.
+        assert!(compared > 2_000, "{compared}");
+        assert!(rank_past_prefix > 100, "{rank_past_prefix}");
+        assert!(repeated_rank > 100, "{repeated_rank}");
+        assert!(tie_across_prefix > 50, "{tie_across_prefix}");
+        assert!(share_past_floor > 5, "{share_past_floor}");
+        assert!(share_order_visible > 2, "{share_order_visible}");
+        assert!(mixed_invalid > 100, "{mixed_invalid}");
+        assert!(all_invalid > 50, "{all_invalid}");
+    }
+
+    /// A three-output corpus in two files: ties, signed-zero residuals and,
+    /// with `invalid`, NaN and infinite targets.
+    fn corpus_dir(invalid: bool) -> (tempfile::TempDir, Incumbent, CorpusInfo) {
+        let mut g = Gen(188);
+        let outputs = 3;
+        let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..3_301)
+            .map(|i| {
+                let mut x: Vec<f32> = (0..outputs).map(|_| g.unit()).collect();
+                let t: Vec<f32> = (0..outputs)
+                    .map(|j| match (i + j) % 97 {
+                        0 if invalid => f32::NAN,
+                        1 if invalid => f32::INFINITY,
+                        // `-0.0 - 0.0`: a residual of exactly -0.0.
+                        2 => {
+                            x[j] = 0.0;
+                            -0.0
+                        }
+                        3..=40 => x[j] + [0.5, -0.5, 0.25][j],
+                        _ => x[j] + g.unit(),
+                    })
+                    .collect();
+                (x, t)
+            })
+            .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        write_bin_file(&tmp.path().join("0.bin"), &recs[..1_700]).unwrap();
+        write_bin_file(&tmp.path().join("1.bin"), &recs[1_700..]).unwrap();
+        let inc = Incumbent::from_creature(identity_creature(outputs, outputs), "t").unwrap();
+        let cfg = TrainingDataConfig::new(outputs, outputs);
+        let corpus = corpus_info(tmp.path(), &cfg).unwrap();
+        (tmp, inc, corpus)
+    }
+
+    fn reference_bits(cache: &ResidualCache) -> Vec<Vec<u64>> {
+        let outputs = cache.meta.output_count;
+        (0..outputs)
+            .map(|j| {
+                bits(&reference::stats_for(
+                    &cache.residual,
+                    &cache.correction,
+                    outputs,
+                    j,
+                ))
+            })
+            .collect()
+    }
+
+    fn live_bits(cache: &ResidualCache) -> Vec<Vec<u64>> {
+        cache.meta.stats.iter().map(bits).collect()
+    }
+
+    /// Through the corpus, with NaN, infinite and signed-zero residuals on
+    /// several outputs: every chunking and worker count gives the reference
+    /// statistics, and the same ones.
+    #[test]
+    fn residual_cache_matches_the_reference_for_any_worker_count() {
+        let (tmp, inc, corpus) = corpus_dir(true);
+        let mut seen: Option<Vec<Vec<u64>>> = None;
+        for (chunk, threads) in [(512, 1), (100, 3), (4_096, 4)] {
+            let cache = compute_residuals(&inc, tmp.path(), &corpus, chunk, threads).unwrap();
+            let got = live_bits(&cache);
+            assert_eq!(
+                got,
+                reference_bits(&cache),
+                "chunk {chunk} threads {threads}"
+            );
+            assert!(cache.meta.stats.iter().all(|s| s.non_finite > 0));
+            assert!(
+                cache
+                    .residual
+                    .iter()
+                    .any(|r| r.to_bits() == (-0.0f32).to_bits()),
+                "positive control: a -0.0 residual"
+            );
+            if let Some(prev) = &seen {
+                assert_eq!(&got, prev, "chunk {chunk} threads {threads}");
+            }
+            seen = Some(got);
+        }
+    }
+
+    /// The sidecar written from a cold build reads back with the same
+    /// statistics, bit for bit, and a warm hit returns them unchanged.
+    /// (Finite residuals only: a non-finite residual makes `local_mse`
+    /// non-finite, which JSON cannot carry, so such a sidecar is never reused.
+    /// That predates Issue #188.)
+    #[test]
+    fn residual_cache_round_trips_the_reference_statistics() {
+        let (tmp, inc, corpus) = corpus_dir(false);
+        let cache_dir = tmp.path().join("cache");
+        let built = ensure_residual_cache(&inc, tmp.path(), &cache_dir, &corpus, 512, 2).unwrap();
+        let want = reference_bits(&built);
+        assert_eq!(live_bits(&built), want);
+        let reused = ensure_residual_cache(&inc, tmp.path(), &cache_dir, &corpus, 512, 2).unwrap();
+        let reread = ResidualCache::read(&cache_path(&cache_dir, &inc)).unwrap();
+        for c in [&reused, &reread] {
+            assert_eq!(live_bits(c), want);
+            assert!(c.residual == built.residual && c.correction == built.correction);
+        }
     }
 }

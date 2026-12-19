@@ -1092,3 +1092,95 @@ microseconds per call), because the stable variant allocates an enumerate Vec
 (2 allocations, 416 to 1152 bytes, and +32768 bytes of peak at n = 4096) before
 it can partition. With no production path to gain and a measured slowdown, the
 original sort-then-truncate stays and `linear.rs` is unchanged from base.
+
+## Residual statistics selection (Issue #188)
+
+`residuals::stats_for` used to sort every finite |residual| of an output
+(descending magnitude, ties to the lower record index) and read the four
+quantiles, the top-1 % SSE share and the 32 top records off the sorted
+vector. It now selects each quantile rank past the retained prefix of
+`max(32, m / 100)` ranks, largest rank first, inside the range the previous
+selection left in front of it, then cuts and sorts only that prefix
+(`select::order_prefix_and_ranks_by`). The ranking vector is also sized up
+front rather than regrown by a filtered `collect`. The frozen pre-change
+function is `forests/examples/support/residual_stats_reference.rs`;
+`residual_stats_bench` exits non-zero if any live field differs from it
+(floats compared as bits), and `residual_workload_bench` prints a digest of
+the statistics so base and head output can be compared row by row.
+
+Commands (from `forests/`; `ensure_residual_cache`'s "reusing residual cache"
+lines go to stderr):
+
+```text
+cargo run --release --example residual_stats_bench -- --repeats 5
+cargo run --release --example residual_workload_bench -- --repeats 3 2>/dev/null
+```
+
+The base for the workload table is the identical `residual_workload_bench.rs`
+built on `origin/Develop` (d1f123b) in a separate `git worktree` with its own
+`CARGO_TARGET_DIR`; the file uses only public APIs that exist on both sides.
+The two binaries ran the whole sweep in ABBA order (base, head, head, base),
+and the table gives the mean of each arm's two medians. Every row's statistics
+digest is identical in all four runs. The operation benchmark compares the live
+function with the frozen reference inside one build, interleaving the two arms
+ABBA per sample.
+
+Environment: x86_64, Intel Xeon Processor @ 2.30GHz, 4 vCPUs (`nproc`), 15.7
+GiB RAM (`MemTotal` 16473124 kB), `rustc 1.99.0 (b940084d7 2026-09-28)`,
+release profile. This is a shared cloud VM, so timings are indicative only and
+nothing gates on them. Allocation counts come from a counting global allocator
+and are exact; "peak" is the most bytes live above the call's starting point.
+
+### Operation: `stats_for`, one output (median of 5, ms)
+
+| records | shape | old ms (min-max, rsd) | new ms (min-max, rsd) | speed-up | old allocs / MiB / peak MiB | new allocs / MiB / peak MiB |
+|---|---|---|---|---|---|---|
+| 1000 | distinct | 0.027 (0.025-0.030, 6.7%) | 0.012 (0.011-0.015, 10.9%) | 2.26x | 13 / 0.0 / 0.0 | 4 / 0.0 / 0.0 |
+| 1000 | tied | 0.023 (0.022-0.023, 1.5%) | 0.011 (0.010-0.013, 8.1%) | 2.10x | 13 / 0.0 / 0.0 | 4 / 0.0 / 0.0 |
+| 1000 | skewed | 0.024 (0.022-0.050, 36.5%) | 0.010 (0.010-0.011, 4.8%) | 2.38x | 13 / 0.0 / 0.0 | 4 / 0.0 / 0.0 |
+| 100000 | distinct | 4.962 (4.605-5.154, 3.9%) | 1.177 (0.901-1.327, 12.1%) | 4.22x | 20 / 4.3 / 4.3 | 4 / 2.3 / 2.3 |
+| 100000 | tied | 3.530 (3.353-3.715, 3.7%) | 1.109 (0.724-1.158, 16.8%) | 3.18x | 20 / 4.3 / 4.3 | 4 / 2.3 / 2.3 |
+| 100000 | skewed | 4.109 (3.645-4.301, 7.1%) | 1.179 (0.891-1.242, 13.4%) | 3.48x | 20 / 4.3 / 4.3 | 4 / 2.3 / 2.3 |
+| 1000000 | distinct | 62.922 (61.565-67.765, 3.7%) | 13.502 (11.926-14.672, 6.5%) | 4.66x | 23 / 31.3 / 31.3 | 4 / 22.9 / 22.9 |
+| 1000000 | tied | 49.914 (47.806-50.190, 1.8%) | 14.473 (12.893-15.468, 7.1%) | 3.45x | 23 / 31.3 / 31.3 | 4 / 22.9 / 22.9 |
+| 1000000 | skewed | 54.680 (52.114-54.818, 1.9%) | 14.157 (12.945-15.105, 5.7%) | 3.86x | 23 / 31.3 / 31.3 | 4 / 22.9 / 22.9 |
+| 10000000 | distinct | 957.354 (906.130-1099.829, 7.2%) | 266.708 (258.598-285.687, 4.1%) | 3.59x | 27 / 408.6 / 408.6 | 4 / 228.9 / 228.9 |
+| 10000000 | tied | 869.838 (817.537-875.170, 2.5%) | 294.059 (278.224-366.356, 10.2%) | 2.96x | 27 / 408.6 / 408.6 | 4 / 228.9 / 228.9 |
+| 10000000 | skewed | 832.687 (759.062-906.162, 6.6%) | 274.518 (250.050-286.812, 5.1%) | 3.03x | 27 / 408.6 / 408.6 | 4 / 228.9 / 228.9 |
+
+### Enclosing workload: the residual sidecar (4 workers, 4096-record chunks)
+
+`cold` is `ensure_residual_cache` into an empty cache directory (activate
+every record, compute the statistics, write the sidecar); `compute` is
+`compute_residuals` alone; `warm` is `ensure_residual_cache` with a compatible
+sidecar present (read and check; no statistics are computed).
+
+| records | shape | cold base / head ms | cold old/new | compute base / head ms | compute old/new | warm base / head ms | cold peak MiB base / head |
+|---|---|---|---|---|---|---|---|
+| 1000 | distinct | 0.36 / 0.47 | 0.76x | 0.28 / 0.41 | 0.67x | 0.02 / 0.03 | 0.1 / 0.1 |
+| 1000 | tied | 0.36 / 0.37 | 0.97x | 0.30 / 0.35 | 0.84x | 0.03 / 0.02 | 0.1 / 0.1 |
+| 1000 | skewed | 0.35 / 0.39 | 0.92x | 0.40 / 0.33 | 1.18x | 0.02 / 0.03 | 0.1 / 0.1 |
+| 100000 | distinct | 33.91 / 28.85 | 1.18x | 33.45 / 27.91 | 1.20x | 0.24 / 0.30 | 5.1 / 3.1 |
+| 100000 | tied | 33.62 / 30.00 | 1.12x | 33.32 / 27.44 | 1.21x | 0.32 / 0.30 | 5.1 / 3.1 |
+| 100000 | skewed | 34.97 / 31.20 | 1.12x | 33.88 / 30.28 | 1.12x | 0.29 / 0.34 | 5.1 / 3.1 |
+| 1000000 | distinct | 372.42 / 303.06 | 1.23x | 356.38 / 296.85 | 1.20x | 6.83 / 7.54 | 38.9 / 30.5 |
+| 1000000 | tied | 300.11 / 274.01 | 1.10x | 290.73 / 260.44 | 1.12x | 6.08 / 7.11 | 38.9 / 30.5 |
+| 1000000 | skewed | 339.12 / 275.46 | 1.23x | 350.72 / 261.87 | 1.34x | 5.25 / 6.40 | 38.9 / 30.5 |
+| 10000000 | distinct | 3826.40 / 3131.03 | 1.22x | 3890.30 / 3057.49 | 1.27x | 82.98 / 85.66 | 484.9 / 305.2 |
+| 10000000 | tied | 3862.93 / 3038.39 | 1.27x | 3647.19 / 2903.04 | 1.26x | 78.57 / 82.73 | 484.9 / 305.2 |
+| 10000000 | skewed | 3731.25 / 2870.72 | 1.30x | 3594.14 / 2632.58 | 1.37x | 90.89 / 81.16 | 484.9 / 305.2 |
+
+Reading:
+
+- Operation: 2.1x to 2.4x faster at 1K records, 3.2x to 4.7x at 100K and 1M,
+  3.0x to 3.6x at 10M. Allocations drop from 13 to 27 per call to 4, and the
+  peak at 10M records from 408.6 MiB to 228.9 MiB (the sort's scratch buffer
+  and the regrowth of the ranking vector are gone). Tied and skewed columns
+  gain less than distinct ones, because the old sort was already faster on
+  them (47 to 55 ms against 63 ms at 1M records).
+- Cold builds: 1.10x to 1.30x faster from 100K records up, and the cold peak
+  falls from 484.9 to 305.2 MiB at 10M records. Record activation dominates the
+  rest. At 1K records the whole build is about 0.35 ms, mostly thread spawns,
+  and the rows scatter both ways (0.76x to 1.18x, 5% to 25% spread) while the
+  statistics themselves take 0.01 ms against 0.02 ms; read them as noise.
+- Warm hits do not compute statistics and are unchanged within noise.

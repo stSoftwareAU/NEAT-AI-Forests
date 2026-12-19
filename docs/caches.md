@@ -59,6 +59,12 @@ counts, top-1 % SSE share, 32 largest-|r| record indices, non-finite count),
 `hasSampleWeights` (always `false`: the `.bin` format carries none),
 `createdAtUnix`.
 
+The statistics rank the `m` finite |r| by descending magnitude, ties to the
+lower record index. Quantile `p` is the |r| at rank `round((1 − p)(m − 1))`;
+the top records and the top-1 % SSE share (summed in rank order) read the
+first ranks. Only the first `max(32, m / 100)` ranks are ordered, and each
+quantile rank past them is selected, not sorted (Issue #188).
+
 **Sign convention.** `residual = target − prediction`; a positive residual
 means the incumbent is too low and a positive correction helps.
 
