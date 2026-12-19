@@ -887,6 +887,7 @@ NEAT-AI-Forests/
 │   │   ├── residuals.rs       # residual extraction + sidecar (#4)
 │   │   ├── run.rs             # the evolution loop (#10)
 │   │   ├── scorer.rs          # rust_scorer integration
+│   │   ├── select.rs          # partial top-k selection for the ranking steps (#190)
 │   │   ├── strategies.rs      # sampling / feature selection (#12)
 │   │   ├── tools.rs           # export-matrix / import-xgboost (#13)
 │   │   ├── tree.rs            # depth-2/3 growth (#11)
