@@ -187,10 +187,8 @@ Repeated tree expansion (`grow_tree`, 15 trees per run):
   and the digest was captured there.
 - The existing brute-force oracle tests are untouched. No existing test was
   edited.
-- `./quality.sh < /dev/null` passed on commit `8fd56a2` ("All quality checks
-  passed!", lib 313 passed).
-- After the review fixes, `cargo test --lib histogram`, `cargo clippy
-  --all-targets -- -D warnings` and markdownlint passed.
+- `./quality.sh < /dev/null` passed on commit `8fd56a2` and again on the final
+  code commit `40be811` ("All quality checks passed!", lib 313 passed).
 
 Not done: scorer-level score comparison (above), and a quiet-machine timing
 run (Owner step).
