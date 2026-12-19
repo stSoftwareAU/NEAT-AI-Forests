@@ -87,6 +87,13 @@ pub fn establish_baseline(
     parity: ParityPolicy,
     local_mse: Option<f64>,
 ) -> Result<AuthoritativeBaseline, String> {
+    // Issue #194: NaN fails every `>` comparison, so it would read as parity
+    // verified, and `baseline.json` would record it as `null`.
+    if let Some(local) = local_mse.filter(|v| !v.is_finite()) {
+        return Err(format!(
+            "baseline: local MSE {local} is not finite; refusing to establish a baseline"
+        ));
+    }
     let dir = workspace.join("baseline-score");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -488,6 +495,47 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(ws.join("baseline.json")).unwrap())
                 .unwrap();
         assert_eq!(back, b);
+    }
+
+    /// Issue #194: a NaN local MSE made `|Δ| > tolerance` false and read as
+    /// "verified", and `baseline.json` would have recorded it as `null`.
+    #[test]
+    fn non_finite_local_mse_is_refused_under_every_policy() {
+        let (tmp, inc, corpus) = setup();
+        let ws = tmp.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let scorer = LocalMseScorer::new();
+        for local in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for policy in [ParityPolicy::default(), ParityPolicy::Skip] {
+                let err = establish_baseline(
+                    &inc,
+                    tmp.path(),
+                    &corpus,
+                    &scorer,
+                    &ws,
+                    policy,
+                    Some(local),
+                )
+                .unwrap_err();
+                assert!(
+                    err.contains(&format!("local MSE {local} is not finite")),
+                    "{err}"
+                );
+                assert!(!ws.join("baseline.json").exists());
+            }
+        }
+        // Positive control: the same scorer and corpus verify a finite value.
+        let ok = establish_baseline(
+            &inc,
+            tmp.path(),
+            &corpus,
+            &scorer,
+            &ws,
+            ParityPolicy::default(),
+            Some(0.25),
+        )
+        .unwrap();
+        assert!(ok.parity.starts_with("verified"), "{}", ok.parity);
     }
 
     #[test]

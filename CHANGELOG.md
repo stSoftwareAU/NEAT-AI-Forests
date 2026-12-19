@@ -139,6 +139,21 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   `v0.30.2` remains held until Rebase publishes a matching release; Forests'
   existing grafting and authoritative scoring strategy are unchanged.
 
+### Fixed
+
+- **A non-finite residual is refused instead of persisting an unreadable
+  sidecar (Issue #194).** A NaN or infinite target or incumbent output made
+  `localMse` (and, for an output with no finite record, `min`/`max`)
+  non-finite. JSON wrote those as `null`, so the sidecar never read back and
+  every run recomputed the whole corpus and wrote another unreadable one.
+  `ResidualCache::write` now refuses with `ResidualError::NonFinite`, writing
+  nothing, naming the first record and output (or header field) and counting
+  the affected records per output; `ensure_residual_cache` returns that error.
+  `read` rejects a non-finite payload as corrupt, and `establish_baseline`
+  refuses a non-finite local MSE, which its tolerance check used to pass as
+  verified. Sidecar format and algorithm versions are unchanged: no readable
+  sidecar held such a value.
+
 ### Added
 
 - **Readout dead-branch flatten (Issue #164).** The readout pass adds one
