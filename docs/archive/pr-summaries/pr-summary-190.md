@@ -12,7 +12,7 @@ The shared rule lives in a new `forests/src/select.rs` (`keep_best_by`,
 `top_k_by`, `top_k_stable_by`). `histogram::keep_best` (Issue #189) now
 delegates to `keep_best_by`. Output is bit-identical to the old stable sort
 plus truncate. Linear-stump ranking was measured and left as it was, because
-its only caller never keeps fewer stumps than it finds. Closes #190.
+its only caller never keeps fewer stumps than it finds. Part of #190.
 
 ## Spec
 
@@ -107,13 +107,14 @@ call, plus one near-full cap (hidden n = 64, keep 63: 0.84x).
 Enclosing workloads, base `a4afe53` against head, were run in ABBA order. Head
 over base, median: features 0.96x, hidden 0.96x, oblique 0.98x, refine 1.05x
 (1.02x–1.12x). Linear runs identical code on both sides, so its 0.85x–1.06x
-spread is the noise floor. Full search iteration (search set, hidden columns,
-stumps, oblique, refine) totals 0.93x, 0.98x and 0.98x at 16, 64 and 256
-features. No workload gain is visible: the ranking costs microseconds against
+spread is the noise floor. Five selected search stages (search set, hidden
+columns, stumps, oblique, refine; not `raw_sample` or linear stumps, so not
+full search timing) total 0.93x, 0.98x and 0.98x at 16, 64 and 256 features. No workload gain is visible: the ranking costs microseconds against
 milliseconds of search.
 
-- **Refine:** its three workload rows sit inside the noise floor but all above
-  1.00x, and the docs state this.
+- **Refine:** its three workload rows are all above 1.00x (1.12x, 1.05x,
+  1.02x); 1.12x is outside the noise floor, so refine parity is not
+  established, and the docs state this.
 - **Owner step:** to confirm the timings, re-run the two commands above on a
   quiet machine.
 
@@ -121,7 +122,7 @@ milliseconds of search.
 
 <!-- vibe-spec-review inputs="diff+issue-body" -->
 
-- **met** — Add deterministic Rust differential tests against the
+- **partial** — Add deterministic Rust differential tests against the
   pre-change implementation kept in test or benchmark code. Verify each path
   separately against its full stable sort. Exercise zero, one, exact and
   oversized limits, tied scores, duplicate ranks, empty inputs and different
@@ -135,8 +136,15 @@ milliseconds of search.
   `forests/src/select.rs::rank_leaves_matches_the_reference`,
   `forests/src/select.rs::rank_by_gain_matches_the_reference`,
   `forests/src/select.rs::ranked_outputs_match_the_pre_issue_190_digest`, and
-  `./quality.sh`, which passed (lib 322 passed) — reviewer: met
-- **met** — Add a reproducible release-mode Rust benchmark using synthetic
+  `./quality.sh`, which passed (lib 322 passed) — reviewer: partial — reason:
+  only `linear_digest` records a grafted downstream MSE. The feature, hidden,
+  oblique and refine pipelines stop at search sets, columns or discoveries,
+  and their `Result` calls are unwrapped rather than compared with the
+  pre-change implementation's error results. The existing hidden and refine
+  integration tests assert a tolerance or an improvement, not exact
+  before/after scores. Remaining: exact downstream-score and error-result
+  comparisons for the feature, hidden, oblique and refine paths.
+- **partial** — Add a reproducible release-mode Rust benchmark using synthetic
   fixtures. Measure each strategy separately across feature counts, candidate
   counts and keep ratios, including tiny pools and cases retaining everything.
   Include full search time. Report the command, hardware, toolchain, repeated
@@ -149,8 +157,15 @@ milliseconds of search.
   three gaps: no full-search timing, base and head run at different times, and
   stale linear workload rows. After review, the `full` section was added, base
   and head were re-run interleaved (ABBA), and the linear rows were re-measured
-  as the noise floor.
-- **met** — Include the evidence in the PR. Only retain changes with a
+  as the noise floor. Remaining: `ranking_select_bench.rs` prebuilds the
+  spread and UUID arrays for both arms, so it leaves out the allocations and
+  spread pass that `refine.rs` now adds, and its reference no longer computes
+  spread inside the old comparator; the leaf speed-ups therefore do not
+  measure the complete old and new operation. The `full` section of
+  `ranking_workload_bench.rs` sums five selected stage timers, leaves out
+  `raw_sample` and never calls `search_linear_stumps`, so it is not full
+  search timing.
+- **partial** — Include the evidence in the PR. Only retain changes with a
   reproducible benefit and no material regression on representative
   workloads. If the experiment loses, record the result and keep existing
   behaviour. Keep the change in Rust and preserve existing public contracts.
@@ -159,8 +174,12 @@ milliseconds of search.
   identical to base — reviewer: partial — reason: the reviewer read the
   non-interleaved runs as features and hidden slower in the workload. The
   interleaved re-run did not reproduce that (0.96x each, inside the noise
-  floor). Refine's small rise (median 1.05x) is also inside the noise floor and
-  is reported as such. The public API only gains hidden functions.
+  floor). Refine's rise (median 1.05x, up to 1.12x) is not inside the noise floor
+  at its largest row and is reported as such. The public API only gains hidden functions.
+  Remaining: the retained refine change has no comparable operation
+  measurement that establishes its benefit, and all three enclosing refine
+  rows are slower (1.12x, 1.05x, 1.02x); 1.12x is outside the 0.85x to 1.06x
+  noise floor, so refine parity is not established.
 - **unrequested** — `histogram::keep_best` now delegates to
   `select::keep_best_by` — reviewer: unrequested — reason: one owner for the
   selection rule. Behaviour is unchanged, and the #189 tests still cover it.

@@ -990,9 +990,11 @@ Median `head/base` per strategy: features 0.96x (0.93x to 1.10x), linear
 1.05x (1.02x to 1.12x), hidden 0.96x (0.91x to 1.00x). Allocation counts move by
 at most 2 and peaks do not move, apart from refine's +192 bytes.
 
-#### Full search iteration
+#### Selected search stages
 
-One row times one whole search iteration on a fixed-seed corpus (10000 records,
+This is not full search timing: it sums the five stage timers below and leaves
+out `raw_sample` and `search_linear_stumps`. One row times those stages of one
+search iteration on a fixed-seed corpus (10000 records,
 32 bins, seed 61, 25% error-ranked feature fraction, the default
 `search_controls()`), stage by stage, in this order: `build_search_set`
 (`FeatureSelection::ErrorRanked`), `append_hidden_columns` (max 8, on
@@ -1027,12 +1029,12 @@ from the same ABBA runs. Reproduce with `--section full`.
 | 256 | 64 | search_refinements | 13.11 | 12.81 | 0.98x |
 | 256 | 64 | **total (median of 10)** | 60.62 | 59.15 | 0.98x |
 
-Whole-iteration head/base is 0.93x, 0.98x and 0.98x at 16, 64 and 256 features,
-so partial selection does not slow a full iteration and does not measurably
-speed one up either. Individual stage ratios range from 0.83x to 1.10x with no
-stage consistently on one side across feature counts; the sub-millisecond
-`stumps` stage and the 1.10x `build_search_set` at 64 features sit inside the
-linear noise floor of 0.85x to 1.06x.
+Head/base for the summed stages is 0.93x, 0.98x and 0.98x at 16, 64 and 256
+features, so partial selection does not slow those stages and does not
+measurably speed them up either. Individual stage ratios range from 0.83x to
+1.10x with no stage consistently on one side across feature counts. Two rows
+fall outside the 0.85x to 1.06x linear noise floor: `stumps` at 64 features
+(0.83x, a sub-millisecond stage) and `build_search_set` at 64 features (1.10x).
 
 Reading: partial selection helps where a large pool is cut down hard, and
 each path was kept or dropped on its own numbers.
@@ -1066,10 +1068,11 @@ each path was kept or dropped on its own numbers.
   and the whole-iteration totals (0.93x to 0.98x) sit within the 0.85x to 1.06x
   spread that identical linear code shows, with no direction. Refine is the one
   exception: all three rows are above 1.00x (1.12x, 1.05x, 1.02x; median 1.05x),
-  while no other strategy has more than two rows above 1.05x. Those sizes are
-  inside the linear noise floor, so three rows cannot show a slowdown, but they
-  do not show parity either, and refine head allocates 2 more times per call
-  and peaks 192 bytes higher. The earlier non-interleaved run that showed
+  while no other strategy has more than two rows above 1.05x. The 1.05x and
+  1.02x rows are inside the 0.85x to 1.06x linear noise floor, but the 1.12x
+  row is outside it, so refine may be slightly slower and parity is not
+  established. Refine head also allocates 2 more times per call and peaks 192
+  bytes higher. The earlier non-interleaved run that showed
   features 1.07x slower and hidden 1.09x slower did not reproduce here (features
   0.93x to 1.10x, hidden 0.91x to 1.00x). Operation-level gains are realised
   only for large pools (thousands of candidates), which these workloads do not
