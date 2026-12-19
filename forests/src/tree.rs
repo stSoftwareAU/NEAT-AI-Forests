@@ -583,6 +583,114 @@ mod tests {
         );
     }
 
+    /// Issue #189 — grown trees must not move when stump selection stops
+    /// sorting every candidate. Digest captured from the pre-#189
+    /// `search_stumps` at commit e71d4b3, on a fixture with a constant column
+    /// and a duplicated column so gain ties exist.
+    #[test]
+    fn grown_trees_match_the_pre_issue_189_digest() {
+        let (records, features) = (3000usize, 12usize);
+        let mut seed = 189u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / (1u64 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut values: Vec<Vec<f32>> = Vec::new();
+        for _ in 0..records {
+            let mut row: Vec<f32> = (0..features).map(|_| next()).collect();
+            row[10] = 0.5;
+            row[11] = row[0];
+            values.push(row);
+        }
+        let residual: Vec<f32> = values
+            .iter()
+            .map(|v| {
+                let mut r = next() * 0.05;
+                if v[0] > 0.0 {
+                    r += 0.6;
+                }
+                if v[1] > 0.2 {
+                    r -= 0.4;
+                }
+                if v[2] > -0.3 && v[3] > 0.0 {
+                    r += 0.3;
+                }
+                r
+            })
+            .collect();
+        let edges: Vec<Vec<f32>> = (0..features)
+            .map(|f| quantile_edges(&mut values.iter().map(|v| v[f]).collect(), 32))
+            .collect();
+        let per_feature: Vec<usize> = edges.iter().map(|e| e.len() + 1).collect();
+        let mut bins = Vec::with_capacity(records * features);
+        for v in &values {
+            for f in 0..features {
+                bins.push(edges[f].partition_point(|&e| e <= v[f]) as u8);
+            }
+        }
+        let src = MemorySource {
+            chunks: vec![BinnedChunk {
+                records,
+                features,
+                bins,
+                residual,
+                weight: None,
+                first_index: 0,
+            }],
+            label: "digest".into(),
+        };
+        let plain = SearchControls {
+            min_leaf_records: 20.0,
+            ..Default::default()
+        };
+        let repeated = SearchControls {
+            kinds: vec![StumpKind::TwoLeaf, StumpKind::LeftOnly, StumpKind::TwoLeaf],
+            max_per_feature: 2,
+            top_k: 5,
+            ..plain.clone()
+        };
+        let mut digest_input = String::new();
+        let mut deepest = 0;
+        for max_depth in 1..=3 {
+            for growth in [GrowthPolicy::LevelWise, GrowthPolicy::BestFirst] {
+                for root in [None, Some((0usize, 15usize)), Some((11, 15))] {
+                    for stump in [&plain, &repeated] {
+                        let controls = TreeSearchControls {
+                            stump: stump.clone(),
+                            max_depth,
+                            growth,
+                        };
+                        let got = grow_tree(
+                            &src,
+                            &per_feature,
+                            &|f, b| edges[f].get(b).copied(),
+                            &|f| f,
+                            &controls,
+                            root,
+                        );
+                        match got {
+                            Ok(trees) => {
+                                deepest =
+                                    deepest.max(trees.iter().map(|t| t.depth).max().unwrap_or(0));
+                                digest_input.push_str(&serde_json::to_string(&trees).unwrap());
+                            }
+                            Err(e) => digest_input.push_str(&serde_json::to_string(&e).unwrap()),
+                        }
+                        digest_input.push('\n');
+                    }
+                }
+            }
+        }
+        assert!(deepest >= 2, "positive control: no tree reached depth 2");
+        assert_eq!(
+            crate::incumbent::sha256_hex(digest_input.as_bytes()),
+            // Captured from the pre-#189 `search_stumps` at commit e71d4b3.
+            "0b5066585122c60c97df09249eff0b81f9ca17be42198057e55aa910acf66154"
+        );
+    }
+
     #[test]
     fn depth2_finds_interaction_a_stump_cannot() {
         let (cache, src, values, residual) = and_fixture();

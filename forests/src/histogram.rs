@@ -456,10 +456,29 @@ pub fn rank_order(a: &StumpCandidate, b: &StumpCandidate) -> Ordering {
         .then(a.kind.cmp(&b.kind))
 }
 
+/// Keep the best `k` candidates (unordered), dropping the rest.
+///
+/// `rank_order` ties only between candidates with equal (feature, bin, kind),
+/// which are bit-identical (a repeated kind), so unstable selection and sort
+/// need no original position to reproduce the stable baseline.
+fn keep_best(v: &mut Vec<StumpCandidate>, k: usize) {
+    if v.len() <= k {
+        return;
+    }
+    if k == 0 {
+        v.clear();
+        return;
+    }
+    v.select_nth_unstable_by(k - 1, rank_order);
+    v.truncate(k);
+}
+
 /// Evaluate every threshold of every feature and return the top-K stumps.
 ///
 /// `thresholds(f, bin)` maps a bin boundary to its threshold value; features
-/// with fewer than two bins are skipped.
+/// with fewer than two bins are skipped. Selection avoids full sorts: a
+/// per-feature cap and the global `top_k` each select the best entries, and
+/// only the retained `top_k` are sorted.
 pub fn search_stumps(
     set: &HistogramSet,
     thresholds: &dyn Fn(usize, usize) -> Option<f32>,
@@ -467,13 +486,15 @@ pub fn search_stumps(
     backend: &str,
 ) -> Vec<StumpCandidate> {
     let mut out: Vec<StumpCandidate> = Vec::new();
+    let mut buffer: Vec<StumpCandidate> = Vec::new();
+    let capped = controls.max_per_feature > 0;
     let total = set.total_count;
     for (f, h) in set.features.iter().enumerate() {
         let bins = h.count.len();
         if bins < 2 {
             continue;
         }
-        let mut per_feature: Vec<StumpCandidate> = Vec::new();
+        buffer.clear();
         let (mut nl, mut sl) = (0.0, 0.0);
         let n_total: f64 = h.count.iter().sum();
         let s_total: f64 = h.sum.iter().sum();
@@ -489,7 +510,7 @@ pub fn search_stumps(
                 if let Some((left, right, gain, affected)) =
                     evaluate_split(nl, sl, nr, sr, kind, controls)
                 {
-                    per_feature.push(StumpCandidate {
+                    let cand = StumpCandidate {
                         feature: f,
                         bin: b,
                         threshold,
@@ -502,18 +523,22 @@ pub fn search_stumps(
                         affected_records: affected,
                         affected_fraction: if total > 0.0 { affected / total } else { 0.0 },
                         backend: backend.to_string(),
-                    });
+                    };
+                    if capped {
+                        buffer.push(cand);
+                    } else {
+                        out.push(cand);
+                    }
                 }
             }
         }
-        per_feature.sort_by(rank_order);
-        if controls.max_per_feature > 0 {
-            per_feature.truncate(controls.max_per_feature);
+        if capped {
+            keep_best(&mut buffer, controls.max_per_feature);
+            out.append(&mut buffer);
         }
-        out.extend(per_feature);
     }
-    out.sort_by(rank_order);
-    out.truncate(controls.top_k);
+    keep_best(&mut out, controls.top_k);
+    out.sort_unstable_by(rank_order);
     out
 }
 
@@ -567,6 +592,10 @@ pub fn brute_force_best_stump(
     }
     best
 }
+
+#[cfg(test)]
+#[path = "../examples/support/search_stumps_reference.rs"]
+mod reference;
 
 #[cfg(test)]
 mod tests {
@@ -885,5 +914,193 @@ mod tests {
             search_stumps(&set, &|f, b| cache.threshold(f, b), &one_per, "cpu").len(),
             1
         );
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn bits(
+        v: &[StumpCandidate],
+    ) -> Vec<(
+        usize,
+        usize,
+        u32,
+        StumpKind,
+        u32,
+        u32,
+        u64,
+        u64,
+        u64,
+        u64,
+        u64,
+        String,
+    )> {
+        v.iter()
+            .map(|c| {
+                (
+                    c.feature,
+                    c.bin,
+                    c.threshold.to_bits(),
+                    c.kind,
+                    c.left_correction.to_bits(),
+                    c.right_correction.to_bits(),
+                    c.gain.to_bits(),
+                    c.left_records.to_bits(),
+                    c.right_records.to_bits(),
+                    c.affected_records.to_bits(),
+                    c.affected_fraction.to_bits(),
+                    c.backend.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Compare the live search with the frozen reference across the matrix.
+    /// Returns whether a gain tie spans a cutoff for the full-kinds, uncapped case.
+    fn assert_matches_reference(
+        set: &HistogramSet,
+        thresholds: &dyn Fn(usize, usize) -> Option<f32>,
+        label: &str,
+    ) -> bool {
+        let kind_sets: Vec<Vec<StumpKind>> = {
+            let mut k = vec![vec![]];
+            k.extend(StumpKind::ALL.iter().map(|&x| vec![x]));
+            k.push(StumpKind::ALL.to_vec());
+            k.push(vec![
+                StumpKind::TwoLeaf,
+                StumpKind::LeftOnly,
+                StumpKind::TwoLeaf,
+            ]);
+            k
+        };
+        let bases = [(1.0, 0.0), (3.0, 0.0), (1.0, 2.0), (0.5, 20.0)];
+        let mut tie_spans_cutoff = false;
+        for kinds in &kind_sets {
+            for &(min_leaf_records, min_gain) in &bases {
+                for max_per_feature in [0, 1, 2, 3, 7, usize::MAX] {
+                    let base = SearchControls {
+                        min_leaf_records,
+                        min_gain,
+                        kinds: kinds.clone(),
+                        top_k: usize::MAX,
+                        max_per_feature,
+                        ..Default::default()
+                    };
+                    let full = reference::search_stumps(set, thresholds, &base, "cpu");
+                    let n = full.len();
+                    let ties: Vec<usize> = (0..n.saturating_sub(1))
+                        .filter(|&i| full[i].gain == full[i + 1].gain)
+                        .map(|i| i + 1)
+                        .collect();
+                    if kinds.len() == StumpKind::ALL.len()
+                        && max_per_feature == 0
+                        && !ties.is_empty()
+                    {
+                        tie_spans_cutoff = true;
+                    }
+                    let mut top_ks =
+                        vec![0, 1, 2, 5, 32, n.saturating_sub(1), n, n + 1, usize::MAX];
+                    top_ks.extend(ties);
+                    for top_k in top_ks {
+                        let controls = SearchControls {
+                            top_k,
+                            ..base.clone()
+                        };
+                        assert_eq!(
+                            bits(&search_stumps(set, thresholds, &controls, "cpu")),
+                            bits(&reference::search_stumps(set, thresholds, &controls, "cpu")),
+                            "{label}: {controls:?}"
+                        );
+                    }
+                }
+            }
+        }
+        tie_spans_cutoff
+    }
+
+    /// Issue #189 — selection must reproduce the stable-sort baseline exactly,
+    /// including exact gain ties (empty bins, duplicated features).
+    #[test]
+    fn selection_matches_the_reference_on_a_synthetic_histogram() {
+        let mut seed = 1890u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 40) as f64 / (1u64 << 24) as f64
+        };
+        let bin_counts = [1usize, 8, 12, 9, 16, 5, 10, 10, 3, 20];
+        let mut features: Vec<FeatureHistogram> = Vec::new();
+        for (f, &bins) in bin_counts.iter().enumerate() {
+            let mut h = FeatureHistogram::new(bins);
+            for b in 0..bins {
+                let empty = f == 1 && b != 3 || (f >= 2 && next() < 0.3);
+                if empty {
+                    continue;
+                }
+                let n = (next() * 20.0).floor() + 1.0;
+                let s = (next() * 2.0 - 1.0) * n * 0.5;
+                h.count[b] = n;
+                h.sum[b] = s;
+                h.sum_sq[b] = s * s / n + n * 0.01;
+            }
+            features.push(h);
+        }
+        // Features 6 and 7 are identical: exact cross-feature ties.
+        features[7] = features[6].clone();
+        let total = |h: &FeatureHistogram| {
+            (
+                h.count.iter().sum::<f64>(),
+                h.sum.iter().sum::<f64>(),
+                h.sum_sq.iter().sum::<f64>(),
+            )
+        };
+        let (total_count, total_sum, total_sum_sq) = total(&features[4]);
+        let set = HistogramSet {
+            features,
+            records: total_count as u64,
+            total_sum_sq,
+            total_sum,
+            total_count,
+        };
+        let thresholds = |f: usize, b: usize| {
+            (!(f + b).is_multiple_of(7) || f == 6).then_some(b as f32 * 0.5 + f as f32)
+        };
+        assert!(
+            assert_matches_reference(&set, &thresholds, "synthetic"),
+            "positive control: a gain tie must span a top_k cutoff"
+        );
+    }
+
+    /// Issue #189 — the same, through the real accumulation path.
+    #[test]
+    fn selection_matches_the_reference_on_accumulated_histograms() {
+        let mut seed = 77u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / (1u64 << 24) as f32
+        };
+        let values: Vec<Vec<f32>> = (0..600)
+            .map(|_| {
+                let a = next();
+                vec![
+                    a,
+                    (next() * 8.0).floor(),
+                    (next() * 3.0).floor(),
+                    a,
+                    next(),
+                    (next() * 20.0).floor(),
+                ]
+            })
+            .collect();
+        let residual: Vec<f32> = values
+            .iter()
+            .map(|v| (v[0] - 0.5) * 0.4 + (v[1] - 4.0) * 0.05 + next() * 0.1)
+            .collect();
+        let cache = cache_for(&values, 16);
+        let src = source(&cache, &values, &residual);
+        let bins: Vec<usize> = (0..6).map(|f| cache.bins(f)).collect();
+        let set = HistogramSet::from_source(&src, &bins).unwrap();
+        assert_matches_reference(&set, &|f, b| cache.threshold(f, b), "accumulated");
     }
 }
