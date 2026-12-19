@@ -29,6 +29,15 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **Ranking steps partition before sorting (Issue #190).** Error-ranked
+  feature selection, hidden-column capping, refinement-leaf choice, linear
+  stump ranking and both oblique stages now partition around the cutoff and
+  sort only the kept prefix (`select::keep_best_by`, `top_k_by` and
+  `top_k_stable_by`) instead of sorting every candidate. Error-ranked
+  selection skips ranking altogether when it keeps every feature. Results are
+  bit-identical to before, pinned by an end-to-end digest and per-site
+  differential tests against a frozen copy in
+  `forests/examples/support/ranking_reference.rs`.
 - **Histogram stump search selects instead of sorting (Issue #189).**
   `search_stumps` no longer sorts each feature's candidates when
   `max_per_feature` is 0, selects per feature only when the cap binds, and

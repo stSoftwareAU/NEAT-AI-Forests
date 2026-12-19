@@ -441,6 +441,19 @@ pub struct RefineOutcome {
     pub searched: usize,
 }
 
+/// Rank leaf indices by residual spread (descending), then UUID, then index,
+/// and keep the best `leaves`.
+#[doc(hidden)]
+pub fn rank_leaves(ranked: &mut Vec<usize>, spread: &[f64], uuid: &[&str], leaves: usize) {
+    // The comparator ends in the index, so it is total.
+    crate::select::top_k_by(ranked, leaves, |&a, &b| {
+        spread[b]
+            .total_cmp(&spread[a])
+            .then_with(|| uuid[a].cmp(uuid[b]))
+            .then_with(|| a.cmp(&b))
+    });
+}
+
 /// Search for refinements of the leaves of `view` on the search set.
 ///
 /// Two passes over the search set's raw records: the first routes every
@@ -500,14 +513,9 @@ pub fn search_refinements(
         .filter(|&l| stats[l].weight >= 2.0 * controls.stump.min_leaf_records)
         .filter(|&l| stats[l].spread() > 0.0)
         .collect();
-    ranked.sort_by(|&a, &b| {
-        stats[b]
-            .spread()
-            .total_cmp(&stats[a].spread())
-            .then_with(|| view.leaves[a].attach.uuid.cmp(&view.leaves[b].attach.uuid))
-            .then_with(|| a.cmp(&b))
-    });
-    ranked.truncate(controls.leaves);
+    let spread: Vec<f64> = stats.iter().map(LeafStats::spread).collect();
+    let uuid: Vec<&str> = view.leaves.iter().map(|l| l.attach.uuid.as_str()).collect();
+    rank_leaves(&mut ranked, &spread, &uuid, controls.leaves);
     if ranked.is_empty() {
         return Ok(outcome);
     }
