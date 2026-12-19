@@ -1,4 +1,5 @@
-//! Partial selection for the ranking steps (Issue #190).
+//! Partial selection for the ranking steps (Issue #190) and the residual
+//! quantiles (Issue #188).
 //!
 //! Several stages rank every candidate and then keep a prefix: a full sort of
 //! `n` items to keep `k`. Partitioning around the `k`-th item is `O(n)` and
@@ -52,6 +53,47 @@ pub(crate) fn top_k_stable_by<T>(
     let mut indexed: Vec<(usize, T)> = v.into_iter().enumerate().collect();
     top_k_by(&mut indexed, k, |a, b| cmp(&a.1, &b.1).then(a.0.cmp(&b.0)));
     indexed.into_iter().map(|(_, t)| t).collect()
+}
+
+/// Put the items a full `v.sort_by(cmp)` puts at `v[..prefix]` there in
+/// order, and the item it puts at each rank in `ranks` at that index
+/// (Issue #188).
+///
+/// `ranks` must be ascending and below `v.len()`; a rank may repeat or fall
+/// inside the prefix. The ranks past the prefix are selected largest first,
+/// each inside the part of `v` the previous one left in front of it, so every
+/// pass covers a disjoint, shrinking range ending at the previous rank, and
+/// the prefix is cut from what is left in front of the smallest. Only
+/// `v[..prefix]` and the ranked indices are placed afterwards; the rest is in
+/// unspecified order. Under a comparator that never ties two distinguishable
+/// items, every placed index then holds exactly what the full sort puts
+/// there.
+pub(crate) fn order_prefix_and_ranks_by<T>(
+    v: &mut [T],
+    prefix: usize,
+    ranks: &[usize],
+    mut cmp: impl FnMut(&T, &T) -> Ordering,
+) {
+    debug_assert!(ranks.is_sorted(), "ranks must ascend: {ranks:?}");
+    let prefix = prefix.min(v.len());
+    let mut hi = v.len();
+    for &r in ranks.iter().rev() {
+        debug_assert!(r < v.len(), "rank {r} of {}", v.len());
+        if r < prefix || r >= hi {
+            // Placed by the prefix sort below, or a repeat of the rank just
+            // placed.
+            continue;
+        }
+        v[..hi].select_nth_unstable_by(r, &mut cmp);
+        hi = r;
+    }
+    if prefix == 0 {
+        return;
+    }
+    if prefix < hi {
+        v[..hi].select_nth_unstable_by(prefix - 1, &mut cmp);
+    }
+    v[..prefix].sort_unstable_by(cmp);
 }
 
 /// The frozen pre-#190 ranking code: the differential oracle.
@@ -772,5 +814,82 @@ mod differential {
             b.0.cmp(&a.0)
         });
         assert_eq!(got, vec![(2, 'b'), (1, 'a')]);
+    }
+
+    /// Heavily tied keys made total by a trailing unique index, as
+    /// `residuals::stats_for` ranks them.
+    fn tied(len: usize) -> Vec<(u32, usize)> {
+        (0..len).map(|i| (((i * 7919) % 5) as u32, i)).collect()
+    }
+
+    fn by_key_desc(a: &(u32, usize), b: &(u32, usize)) -> Ordering {
+        b.0.cmp(&a.0).then(a.1.cmp(&b.1))
+    }
+
+    #[test]
+    fn order_prefix_and_ranks_by_places_what_a_full_sort_does() {
+        let mut past_prefix = 0;
+        for len in [1usize, 2, 3, 7, 40, 200, 1001] {
+            let original = tied(len);
+            let mut sorted = original.clone();
+            sorted.sort_by(by_key_desc);
+            for from in [0usize, 1, 3, 32, len] {
+                let from = from.min(len);
+                let last = len - 1;
+                // Ascending, with repeats, inside and past the prefix.
+                let mut ranks = vec![
+                    0,
+                    0,
+                    from.saturating_sub(1),
+                    from,
+                    from,
+                    last / 2,
+                    last,
+                    last,
+                ];
+                ranks.iter_mut().for_each(|r| *r = (*r).min(last));
+                ranks.sort_unstable();
+                let mut got = original.clone();
+                order_prefix_and_ranks_by(&mut got, from, &ranks, by_key_desc);
+                assert_eq!(&got[..from], &sorted[..from], "len {len} from {from}");
+                for &r in &ranks {
+                    assert_eq!(got[r], sorted[r], "len {len} from {from} rank {r}");
+                    if r >= from {
+                        past_prefix += 1;
+                    }
+                }
+            }
+        }
+        assert!(past_prefix > 50, "positive control: {past_prefix}");
+        // Random ascending rank lists, and the empty input.
+        let mut seed = 188u64;
+        for len in [2usize, 9, 33, 500] {
+            let original = tied(len);
+            let mut sorted = original.clone();
+            sorted.sort_by(by_key_desc);
+            for _ in 0..20 {
+                let mut draw = || {
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (seed >> 33) as usize
+                };
+                let prefix = draw() % (len + 2);
+                let mut ranks: Vec<usize> = (0..draw() % 6).map(|_| draw() % len).collect();
+                ranks.sort_unstable();
+                let mut got = original.clone();
+                order_prefix_and_ranks_by(&mut got, prefix, &ranks, by_key_desc);
+                let kept = prefix.min(len);
+                assert_eq!(&got[..kept], &sorted[..kept], "len {len} prefix {prefix}");
+                for &r in &ranks {
+                    assert_eq!(got[r], sorted[r], "len {len} prefix {prefix} {ranks:?}");
+                }
+                got.sort_by(by_key_desc);
+                assert_eq!(got, sorted, "same items");
+            }
+        }
+        let mut empty: Vec<(u32, usize)> = Vec::new();
+        order_prefix_and_ranks_by(&mut empty, 32, &[], by_key_desc);
+        assert!(empty.is_empty());
     }
 }
