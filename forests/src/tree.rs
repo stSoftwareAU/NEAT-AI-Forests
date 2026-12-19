@@ -217,6 +217,36 @@ pub fn grow_tree(
     controls: &TreeSearchControls,
     root: Option<(usize, usize)>,
 ) -> Result<Vec<TreeCandidate>, String> {
+    grow_tree_with(
+        &search_stumps,
+        source,
+        bins_per_feature,
+        thresholds,
+        feature_map,
+        controls,
+        root,
+    )
+}
+
+/// The stump search a tree grows with: [`search_stumps`] in production, the
+/// frozen pre-Issue-#189 copy in the differential tests.
+type StumpSearch = dyn Fn(
+    &HistogramSet,
+    &dyn Fn(usize, usize) -> Option<f32>,
+    &SearchControls,
+    &str,
+) -> Vec<StumpCandidate>;
+
+/// [`grow_tree`] with the stump search supplied by the caller.
+fn grow_tree_with(
+    search: &StumpSearch,
+    source: &dyn ChunkSource,
+    bins_per_feature: &[usize],
+    thresholds: &dyn Fn(usize, usize) -> Option<f32>,
+    feature_map: &dyn Fn(usize) -> usize,
+    controls: &TreeSearchControls,
+    root: Option<(usize, usize)>,
+) -> Result<Vec<TreeCandidate>, String> {
     let max_depth = controls.max_depth.clamp(1, 3);
     let two_leaf = SearchControls {
         kinds: vec![StumpKind::TwoLeaf],
@@ -261,11 +291,11 @@ pub fn grow_tree(
             leaf.count = set.total_count;
             leaf.sum = set.total_sum;
             let mut found = if let (true, Some((f, b))) = (leaf.path.is_empty(), root) {
-                search_stumps(set, thresholds, &two_leaf, "tree")
+                search(set, thresholds, &two_leaf, "tree")
                     .into_iter()
                     .find(|c| c.feature == f && c.bin == b)
             } else {
-                search_stumps(set, thresholds, &two_leaf, "tree")
+                search(set, thresholds, &two_leaf, "tree")
                     .into_iter()
                     .next()
             };
@@ -583,6 +613,114 @@ mod tests {
         );
     }
 
+    /// Issue #189 — grown trees must not move when stump selection stops
+    /// sorting every candidate. Digest captured from the pre-#189
+    /// `search_stumps` at commit e71d4b3, on a fixture with a constant column
+    /// and a duplicated column so gain ties exist.
+    #[test]
+    fn grown_trees_match_the_pre_issue_189_digest() {
+        let (records, features) = (3000usize, 12usize);
+        let mut seed = 189u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / (1u64 << 24) as f32 * 2.0 - 1.0
+        };
+        let mut values: Vec<Vec<f32>> = Vec::new();
+        for _ in 0..records {
+            let mut row: Vec<f32> = (0..features).map(|_| next()).collect();
+            row[10] = 0.5;
+            row[11] = row[0];
+            values.push(row);
+        }
+        let residual: Vec<f32> = values
+            .iter()
+            .map(|v| {
+                let mut r = next() * 0.05;
+                if v[0] > 0.0 {
+                    r += 0.6;
+                }
+                if v[1] > 0.2 {
+                    r -= 0.4;
+                }
+                if v[2] > -0.3 && v[3] > 0.0 {
+                    r += 0.3;
+                }
+                r
+            })
+            .collect();
+        let edges: Vec<Vec<f32>> = (0..features)
+            .map(|f| quantile_edges(&mut values.iter().map(|v| v[f]).collect(), 32))
+            .collect();
+        let per_feature: Vec<usize> = edges.iter().map(|e| e.len() + 1).collect();
+        let mut bins = Vec::with_capacity(records * features);
+        for v in &values {
+            for f in 0..features {
+                bins.push(edges[f].partition_point(|&e| e <= v[f]) as u8);
+            }
+        }
+        let src = MemorySource {
+            chunks: vec![BinnedChunk {
+                records,
+                features,
+                bins,
+                residual,
+                weight: None,
+                first_index: 0,
+            }],
+            label: "digest".into(),
+        };
+        let plain = SearchControls {
+            min_leaf_records: 20.0,
+            ..Default::default()
+        };
+        let repeated = SearchControls {
+            kinds: vec![StumpKind::TwoLeaf, StumpKind::LeftOnly, StumpKind::TwoLeaf],
+            max_per_feature: 2,
+            top_k: 5,
+            ..plain.clone()
+        };
+        let mut digest_input = String::new();
+        let mut deepest = 0;
+        for max_depth in 1..=3 {
+            for growth in [GrowthPolicy::LevelWise, GrowthPolicy::BestFirst] {
+                for root in [None, Some((0usize, 15usize)), Some((11, 15))] {
+                    for stump in [&plain, &repeated] {
+                        let controls = TreeSearchControls {
+                            stump: stump.clone(),
+                            max_depth,
+                            growth,
+                        };
+                        let got = grow_tree(
+                            &src,
+                            &per_feature,
+                            &|f, b| edges[f].get(b).copied(),
+                            &|f| f,
+                            &controls,
+                            root,
+                        );
+                        match got {
+                            Ok(trees) => {
+                                deepest =
+                                    deepest.max(trees.iter().map(|t| t.depth).max().unwrap_or(0));
+                                digest_input.push_str(&serde_json::to_string(&trees).unwrap());
+                            }
+                            Err(e) => digest_input.push_str(&serde_json::to_string(&e).unwrap()),
+                        }
+                        digest_input.push('\n');
+                    }
+                }
+            }
+        }
+        assert!(deepest >= 2, "positive control: no tree reached depth 2");
+        assert_eq!(
+            crate::incumbent::sha256_hex(digest_input.as_bytes()),
+            // Captured from the pre-#189 `search_stumps` at commit e71d4b3.
+            "0b5066585122c60c97df09249eff0b81f9ca17be42198057e55aa910acf66154"
+        );
+    }
+
     #[test]
     fn depth2_finds_interaction_a_stump_cannot() {
         let (cache, src, values, residual) = and_fixture();
@@ -675,5 +813,286 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+    }
+
+    /// A source whose every pass fails, so the error path is compared too.
+    struct FailingSource;
+
+    impl ChunkSource for FailingSource {
+        fn for_each_chunk(
+            &self,
+            _f: &mut dyn FnMut(&BinnedChunk) -> Result<(), String>,
+        ) -> Result<(), String> {
+            Err("injected read failure".into())
+        }
+        fn features(&self) -> usize {
+            8
+        }
+        fn records(&self) -> u64 {
+            0
+        }
+        fn label(&self) -> String {
+            "failing".into()
+        }
+    }
+
+    /// Every value of a stump, floats as bit patterns.
+    fn stump_bits(v: &[StumpCandidate]) -> Vec<String> {
+        v.iter()
+            .map(|c| {
+                format!(
+                    "{} {} {:08x} {:?} {:08x} {:08x} {:016x} {:016x} {:016x} {:016x} {:016x} {}",
+                    c.feature,
+                    c.bin,
+                    c.threshold.to_bits(),
+                    c.kind,
+                    c.left_correction.to_bits(),
+                    c.right_correction.to_bits(),
+                    c.gain.to_bits(),
+                    c.left_records.to_bits(),
+                    c.right_records.to_bits(),
+                    c.affected_records.to_bits(),
+                    c.affected_fraction.to_bits(),
+                    c.backend
+                )
+            })
+            .collect()
+    }
+
+    /// Every float in a JSON value, as the bit pattern of the `f64` it parses
+    /// to, in document order. `serde_json` writes the shortest round-trip
+    /// form, so this recovers each serialised float's bits exactly.
+    fn json_float_bits(v: &serde_json::Value, out: &mut Vec<u64>) {
+        match v {
+            serde_json::Value::Number(n) => out.push(n.as_f64().unwrap().to_bits()),
+            serde_json::Value::Array(a) => a.iter().for_each(|x| json_float_bits(x, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|x| json_float_bits(x, out)),
+            _ => {}
+        }
+    }
+
+    /// Serialised form plus float bit patterns: equal only when every field,
+    /// every ordering and every float bit pattern is equal.
+    fn exact<T: Serialize + std::fmt::Debug>(v: &T) -> (String, String, Vec<u64>) {
+        let value = serde_json::to_value(v).unwrap();
+        let mut floats = Vec::new();
+        json_float_bits(&value, &mut floats);
+        (format!("{v:?}"), value.to_string(), floats)
+    }
+
+    /// Issue #189 — live old-against-new differential for the whole pipeline
+    /// a run drives: stumps, grown trees (and their errors), expanded patches,
+    /// grafted candidates and their scores. Each stage runs once with the live
+    /// `search_stumps` and once with the frozen pre-#189 reference on the same
+    /// inputs, seed, worker count and backend, and must agree bit for bit.
+    #[test]
+    fn trees_patches_and_scores_match_the_reference_live() {
+        use crate::candidates::{
+            CandidateConfig, Discovery, expand_discoveries, generate_candidates,
+        };
+        use crate::graft::fixtures::identity_creature;
+        use crate::histogram::reference;
+        use crate::incumbent::Incumbent;
+
+        let (records, features) = (1200usize, 8usize);
+        let mut seed = 18_189u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 40) as f32) / (1u64 << 24) as f32 * 2.0 - 1.0
+        };
+        // Column 6 is constant; column 7 duplicates column 0 (exact gain ties);
+        // column 5 takes five values, so it has few bins (empty child bins arise
+        // as the tree partitions rows; explicit empty bins are covered by the
+        // synthetic histogram test in `histogram.rs`).
+        let values: Vec<Vec<f32>> = (0..records)
+            .map(|_| {
+                let mut row: Vec<f32> = (0..features).map(|_| next()).collect();
+                row[5] = (row[5] * 2.0).round();
+                row[6] = 0.25;
+                row[7] = row[0];
+                row
+            })
+            .collect();
+        let residual: Vec<f32> = values
+            .iter()
+            .map(|v| {
+                let mut r = next() * 0.05;
+                if v[0] > 0.1 {
+                    r += 0.5;
+                }
+                if v[1] > -0.2 && v[2] > 0.0 {
+                    r -= 0.3;
+                }
+                r + v[5] * 0.1
+            })
+            .collect();
+        let edges: Vec<Vec<f32>> = (0..features)
+            .map(|f| quantile_edges(&mut values.iter().map(|v| v[f]).collect(), 24))
+            .collect();
+        let cache = BinCache {
+            meta: BinMeta {
+                format_version: 1,
+                algorithm_version: 1,
+                input_count: features,
+                output_count: 1,
+                record_count: records as u64,
+                corpus_identity: "issue-189".into(),
+                requested_bins: 24,
+                effective_bins: edges.iter().map(|e| (e.len() + 1) as u16).collect(),
+                non_finite_counts: vec![0; features],
+                non_finite_policy: String::new(),
+                sample_records: records as u64,
+                sample_stride: 1,
+                created_at_unix: 0,
+                grid: None,
+            },
+            edges,
+        };
+        let flat: Vec<f32> = values.iter().flatten().copied().collect();
+        let mut bins = Vec::new();
+        cache.bin_rows(&flat, features, &mut bins);
+        let src = MemorySource {
+            chunks: vec![BinnedChunk {
+                records,
+                features,
+                bins,
+                residual: residual.clone(),
+                weight: None,
+                first_index: 0,
+            }],
+            label: "issue-189".into(),
+        };
+        let per_feature: Vec<usize> = (0..features).map(|f| cache.bins(f)).collect();
+        let thresholds = |f: usize, b: usize| cache.threshold(f, b);
+
+        let incumbent = Incumbent::from_creature(identity_creature(features, 1), "t").unwrap();
+        let cfg = CandidateConfig {
+            magnitude_scales: vec![1.0, 0.5],
+            random_candidates: 0,
+            max_candidates: 24,
+            backend: "cpu".into(),
+            search_records: records as u64,
+            max_correction: 1.0,
+            random_scale: 0.2,
+            threshold_jitter: 1,
+            notes: vec![],
+            graft_constants: Default::default(),
+            if_correction: crate::config::IfCorrection::Relay,
+        };
+        // Score: SSE of the grafted creature against target = input-0 + residual
+        // (the identity incumbent outputs input-0), accumulated in f64.
+        let score = |creature: &neat_core::CreatureExport| -> u64 {
+            let mut net = neat_core::compile_creature(creature).unwrap();
+            let mut sse = 0.0f64;
+            for (v, r) in values.iter().zip(&residual) {
+                let out = crate::graft::activate(&mut net, v, 1)[0];
+                let e = out as f64 - (v[0] + r) as f64;
+                sse += e * e;
+            }
+            sse.to_bits()
+        };
+
+        let repeated = vec![StumpKind::TwoLeaf, StumpKind::LeftOnly, StumpKind::TwoLeaf];
+        let mut compared = (0usize, 0usize, 0usize, 0usize);
+        for workers in [1usize, 2, 4] {
+            let set = HistogramSet::from_source_threads(&src, &per_feature, workers).unwrap();
+            for kinds in [StumpKind::ALL.to_vec(), repeated.clone()] {
+                for max_per_feature in [0usize, 1, 2, usize::MAX] {
+                    // `top_k` 32 is the default; 1 and 3 cut through ties.
+                    for top_k in [32usize, 1, 3, usize::MAX] {
+                        let stump = SearchControls {
+                            min_leaf_records: 20.0,
+                            kinds: kinds.clone(),
+                            top_k,
+                            max_per_feature,
+                            ..Default::default()
+                        };
+                        let label = format!("workers {workers}, {stump:?}");
+                        let live = search_stumps(&set, &thresholds, &stump, "cpu");
+                        let old = reference::search_stumps(&set, &thresholds, &stump, "cpu");
+                        assert_eq!(stump_bits(&live), stump_bits(&old), "stumps: {label}");
+                        compared.0 += 1;
+
+                        let roots = root_features(&live, 3);
+                        assert_eq!(roots, root_features(&old, 3), "roots: {label}");
+                        let mut live_d: Vec<Discovery> = live
+                            .iter()
+                            .map(|s| Discovery::from_stump(s, s.feature, "cpu"))
+                            .collect();
+                        let mut old_d: Vec<Discovery> = old
+                            .iter()
+                            .map(|s| Discovery::from_stump(s, s.feature, "cpu"))
+                            .collect();
+                        for growth in [GrowthPolicy::LevelWise, GrowthPolicy::BestFirst] {
+                            let controls = TreeSearchControls {
+                                stump: stump.clone(),
+                                max_depth: 3,
+                                growth,
+                            };
+                            let roots: Vec<Option<(usize, usize)>> = std::iter::once(None)
+                                .chain(roots.iter().copied().map(Some))
+                                .chain([Some((6, 0)), Some((5, 1))])
+                                .collect();
+                            for root in roots {
+                                let grow = |search: &StumpSearch, source: &dyn ChunkSource| {
+                                    grow_tree_with(
+                                        search,
+                                        source,
+                                        &per_feature,
+                                        &thresholds,
+                                        &|f| f,
+                                        &controls,
+                                        root,
+                                    )
+                                };
+                                let new_trees = grow(&search_stumps, &src);
+                                let old_trees = grow(&reference::search_stumps, &src);
+                                assert_eq!(
+                                    exact(&new_trees),
+                                    exact(&old_trees),
+                                    "trees: {label}, {growth:?}, {root:?}"
+                                );
+                                assert_eq!(
+                                    grow(&search_stumps, &FailingSource),
+                                    grow(&reference::search_stumps, &FailingSource),
+                                    "errors: {label}, {growth:?}, {root:?}"
+                                );
+                                compared.1 += 1;
+                                for t in new_trees.unwrap().iter().filter(|t| t.depth > 1) {
+                                    live_d.push(Discovery::from_tree(t, "cpu"));
+                                }
+                                for t in old_trees.unwrap().iter().filter(|t| t.depth > 1) {
+                                    old_d.push(Discovery::from_tree(t, "cpu"));
+                                }
+                            }
+                        }
+
+                        let live_p =
+                            expand_discoveries(&live_d, &cache, 0, &incumbent.checksum, 189, &cfg);
+                        let old_p =
+                            expand_discoveries(&old_d, &cache, 0, &incumbent.checksum, 189, &cfg);
+                        assert_eq!(exact(&live_p), exact(&old_p), "patches: {label}");
+                        compared.2 += live_p.len();
+
+                        let (live_c, live_x) = generate_candidates(&incumbent, live_p, &cfg);
+                        let (old_c, old_x) = generate_candidates(&incumbent, old_p, &cfg);
+                        assert_eq!(live_x, old_x, "discarded: {label}");
+                        let summary = |c: &[crate::candidates::Candidate]| -> Vec<(String, u64)> {
+                            c.iter()
+                                .map(|c| (c.id.clone(), score(&c.creature)))
+                                .collect()
+                        };
+                        let live_s = summary(&live_c);
+                        assert_eq!(live_s, summary(&old_c), "scores: {label}");
+                        compared.3 += live_s.len();
+                    }
+                }
+            }
+        }
+        // Positive controls: the matrix really reached trees, patches and scores.
+        assert!(compared.0 == 96 && compared.1 > 0, "{compared:?}");
+        assert!(compared.2 > 0 && compared.3 > 0, "{compared:?}");
     }
 }

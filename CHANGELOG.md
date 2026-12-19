@@ -29,6 +29,14 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **Histogram stump search selects instead of sorting (Issue #189).**
+  `search_stumps` no longer sorts each feature's candidates when
+  `max_per_feature` is 0, selects per feature only when the cap binds, and
+  selects the global `top_k` before sorting only the retained prefix. Results
+  are bit-identical to before (differential tests against a frozen copy in
+  `forests/examples/support/search_stumps_reference.rs`), and
+  `stump_select_bench` reports the timings and allocations in
+  `docs/benchmarks.md`.
 - **Forests uses NEAT-AI-Rebase's patch types and graft helpers (Issue #184).**
   `patch` and `quantise` now re-export Rebase's `neat_ai_rebase::patch` types
   (`Patch`, `Node`, `Condition`, `Term`, `Provenance`, `Attach`, `BranchRole`,
