@@ -170,4 +170,22 @@
 # cleanup's frozen refusal. Verified against the pinned v0.45.1 with
 # `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
 # and `cargo test --workspace --all-features --locked`.
-0.45.1
+#
+# 0.45.1 -> 0.46.13 (PR #193, Issue #188): the automatic release-pin move took
+# `forests/Cargo.toml` and `Cargo.lock` to neat-core v0.46.13 (with Rebase
+# v0.1.29, which carries the same core, so the pin hold has nothing to hold),
+# which trips this gate on the 0.46 minor. The 0.46.0 boundary is core #1008
+# (Issue #997): `NeuronExport` gains `tags: Option<Vec<CompactTag>>` and
+# round-trips neuron tags. Forests builds every `NeuronExport` with
+# `..Default::default()`, and `meta::CreatureMeta::serialize_with` still
+# writes each neuron's `tags` from the source creature, replacing whatever core
+# serialised, so the published JSON is unchanged. The rest of the span adds
+# shared helpers (corpus reader, cancel handling and run logger, incumbent
+# loading, Ockham removal edits, propagate layout) that Forests does not adopt
+# here. No source change is needed. Verified against the pinned v0.46.13 with
+# `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+# and `cargo test --workspace --all-features --locked`; every test passes except
+# `select::tests::ranked_outputs_match_the_pre_issue_190_digest`, whose
+# `hidden` digest fails the same way on v0.45.1 on the verifying host (x86_64
+# with AVX-512) and passes in CI.
+0.46.13

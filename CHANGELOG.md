@@ -40,7 +40,10 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   signed zeros and non-finite records, pinned by differential tests against a
   frozen copy in `forests/examples/support/residual_stats_reference.rs`.
   `residual_stats_bench` and `residual_workload_bench` report the timings,
-  allocations and peak memory in `docs/benchmarks.md`.
+  allocations and peak memory in `docs/benchmarks.md`. The automatic release-pin
+  move takes the pins to neat-core v0.46.13 and Rebase v0.1.29 here; the 0.46
+  boundary (`NeuronExport::tags`) needs no source change and is acknowledged
+  in `neat-core.expected-version`.
 - **Ranking steps partition before sorting (Issue #190).** Error-ranked
   feature selection, hidden-column capping, refinement-leaf choice and both
   oblique stages now partition around the cutoff and

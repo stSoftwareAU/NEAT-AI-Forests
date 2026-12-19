@@ -47,6 +47,16 @@ Closes #188
   `ALGORITHM_VERSION` are unchanged, so existing sidecars stay valid.
 - **Version:** `forests/Cargo.toml` 0.1.75 to 0.1.76 (CONTRIBUTING principle
   6), and a `[Unreleased]` CHANGELOG entry.
+- **neat-core pin move.** CI's version-increment job moved the family pins to
+  neat-core v0.46.13 and Rebase v0.1.29 on this branch, which tripped the
+  breaking-bump gate. Following the earlier pin-move PRs, this PR records it
+  in `neat-core.expected-version`. The 0.46.0 boundary is core #1008, which adds
+  `NeuronExport::tags`. Forests builds every `NeuronExport` with
+  `..Default::default()`, and `CreatureMeta::serialize_with` still writes each
+  neuron's tags from the source, so output is unchanged and no source change
+  was needed. Clippy and the full test suite pass against v0.46.13 with
+  `--locked`. The benchmarks above were taken on v0.45.1. `stats_for` makes no
+  neat-core calls.
 - **Existing problem, not fixed here.** A residual that is not finite makes
   `local_mse` NaN or infinite. JSON writes that as `null`, so reading the
   sidecar back fails as corrupt, and it is recomputed on every run. The
