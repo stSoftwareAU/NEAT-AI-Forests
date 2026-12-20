@@ -1029,65 +1029,78 @@ established within the host's noise and the change is retained.
 
 One row times the whole search for one output on a fixed-seed corpus (10000
 records, 32 bins, seed 61, 25% error-ranked feature fraction, the default
-`search_controls()`), in seven stages in this order:
+`search_controls()`), in eight stages in this order:
 
 1. `build_search_set` (`FeatureSelection::ErrorRanked`).
 2. `append_hidden_columns` (max 8, on `small_mlp`, with its own set and
    bin-cache clone built before the timer).
 3. Stumps: `HistogramSet::from_source` plus `search_stumps`.
-4. `raw_sample` of the selected features, now inside its own timer.
-5. `condition_pool` of 24 from the stumps, then `search_linear_stumps` with
+4. `grow_tree`: one unconstrained tree plus one fixed-root tree per
+   `tree::root_features(&stumps, cfg.tree_roots)` root, with
+   `TreeSearchControls { stump: controls, max_depth: cfg.max_depth, growth:
+   cfg.growth }` from the default config, as `run.rs` does when `max_depth > 1`.
+   It reuses the bins per feature and thresholds from stage 3.
+5. `raw_sample` of the selected features, now inside its own timer.
+6. `condition_pool` of 24 from the stumps, then `search_linear_stumps` with
    keep 24.
-6. `search_oblique` (count 4, random combos 16, on the `raw_sample` from
-   stage 4).
-7. `search_refinements` (4 leaves, on an identity creature carrying an
+7. `search_oblique` (count 4, random combos 16, on the `raw_sample` from
+   stage 5).
+8. `search_refinements` (4 leaves, on an identity creature carrying an
    eight-leaf tree, with its own set).
 
 Hidden and refine need different creatures, so each runs on its own fixture
 inside the same search. Six runs were interleaved in the order base, head,
 head, base, base, head, each `--repeats 9 --section full`. Each cell is the
-median of the three run medians per side. Reproduce with `--section full`.
+median of the three run medians per side. Base was rebuilt from a `git
+worktree` of a4afe53 with the same bench file. Reproduce with `--section full`.
 
 | features | kept | stage | base ms | head ms | head/base |
 |---|---|---|---|---|---|
-| 16 | 4 | build_search_set | 1.33 | 1.79 | 1.35x |
-| 16 | 4 | append_hidden_columns | 2.59 | 4.11 | 1.59x |
-| 16 | 4 | stumps | 0.08 | 0.15 | 1.88x |
-| 16 | 4 | raw_sample | 0.35 | 0.39 | 1.11x |
-| 16 | 4 | condition_pool + search_linear_stumps | 1.09 | 1.36 | 1.25x |
-| 16 | 4 | search_oblique | 12.84 | 13.75 | 1.07x |
-| 16 | 4 | search_refinements | 3.90 | 4.11 | 1.05x |
-| 16 | 4 | **total (median of run medians)** | 23.66 | 27.54 | 1.16x |
-| 64 | 16 | build_search_set | 7.44 | 5.28 | 0.71x |
-| 64 | 16 | append_hidden_columns | 5.53 | 5.64 | 1.02x |
-| 64 | 16 | stumps | 0.31 | 0.31 | 1.00x |
-| 64 | 16 | raw_sample | 1.39 | 1.47 | 1.06x |
-| 64 | 16 | condition_pool + search_linear_stumps | 4.43 | 4.46 | 1.01x |
-| 64 | 16 | search_oblique | 15.77 | 14.66 | 0.93x |
-| 64 | 16 | search_refinements | 9.02 | 8.47 | 0.94x |
-| 64 | 16 | **total (median of run medians)** | 47.17 | 43.37 | 0.92x |
-| 256 | 64 | build_search_set | 34.58 | 36.13 | 1.04x |
-| 256 | 64 | append_hidden_columns | 21.86 | 23.67 | 1.08x |
-| 256 | 64 | stumps | 1.23 | 1.34 | 1.09x |
-| 256 | 64 | raw_sample | 6.30 | 6.96 | 1.10x |
-| 256 | 64 | condition_pool + search_linear_stumps | 20.52 | 21.38 | 1.04x |
-| 256 | 64 | search_oblique | 38.21 | 37.01 | 0.97x |
-| 256 | 64 | search_refinements | 24.89 | 24.81 | 1.00x |
-| 256 | 64 | **total (median of run medians)** | 151.08 | 149.19 | 0.99x |
+| 16 | 4 | build_search_set | 1.36 | 1.47 | 1.08x |
+| 16 | 4 | append_hidden_columns | 2.65 | 2.70 | 1.02x |
+| 16 | 4 | stumps | 0.09 | 0.09 | 1.00x |
+| 16 | 4 | grow_tree (1 + tree_roots roots) | 2.35 | 2.39 | 1.02x |
+| 16 | 4 | raw_sample | 0.42 | 0.42 | 1.00x |
+| 16 | 4 | condition_pool + search_linear_stumps | 1.04 | 1.09 | 1.05x |
+| 16 | 4 | search_oblique | 10.52 | 10.27 | 0.98x |
+| 16 | 4 | search_refinements | 3.99 | 4.45 | 1.12x |
+| 16 | 4 | **total (median of run medians)** | 23.80 | 24.45 | 1.03x |
+| 64 | 16 | build_search_set | 5.43 | 7.81 | 1.44x |
+| 64 | 16 | append_hidden_columns | 5.28 | 6.92 | 1.31x |
+| 64 | 16 | stumps | 0.31 | 0.33 | 1.06x |
+| 64 | 16 | grow_tree (1 + tree_roots roots) | 9.33 | 10.82 | 1.16x |
+| 64 | 16 | raw_sample | 1.50 | 1.78 | 1.19x |
+| 64 | 16 | condition_pool + search_linear_stumps | 4.17 | 4.25 | 1.02x |
+| 64 | 16 | search_oblique | 12.40 | 11.60 | 0.94x |
+| 64 | 16 | search_refinements | 7.57 | 7.60 | 1.00x |
+| 64 | 16 | **total (median of run medians)** | 51.78 | 55.36 | 1.07x |
+| 256 | 64 | build_search_set | 30.37 | 31.89 | 1.05x |
+| 256 | 64 | append_hidden_columns | 20.13 | 22.43 | 1.11x |
+| 256 | 64 | stumps | 1.28 | 1.32 | 1.03x |
+| 256 | 64 | grow_tree (1 + tree_roots roots) | 33.36 | 36.39 | 1.09x |
+| 256 | 64 | raw_sample | 7.56 | 8.27 | 1.09x |
+| 256 | 64 | condition_pool + search_linear_stumps | 16.18 | 16.45 | 1.02x |
+| 256 | 64 | search_oblique | 35.95 | 32.38 | 0.90x |
+| 256 | 64 | search_refinements | 25.13 | 24.38 | 0.97x |
+| 256 | 64 | **total (median of run medians)** | 169.70 | 175.79 | 1.04x |
 
-Run totals per side, in ms: 16 features base 19.16, 25.94, 23.66 and head
-27.56, 27.54, 26.33; 64 features base 45.35, 51.76, 47.17 and head 41.95,
-43.37, 46.15; 256 features base 155.92, 151.08, 150.83 and head 142.94,
-149.19, 154.69.
+Run totals per side, in ms: 16 features base 23.80, 26.70, 22.46 and head
+27.48, 24.45, 23.36; 64 features base 51.78, 53.46, 48.02 and head 52.25,
+58.40, 55.36; 256 features base 169.70, 166.04, 196.97 and head 168.23,
+175.79, 190.40.
 
-Full-search head/base is 1.16x, 0.92x and 0.99x at 16, 64 and 256 features.
-The 16-feature excess also shows in stages that call no code this issue
-changed, or only nanoseconds of it: stumps 1.88x, `raw_sample` 1.11x and the
-linear stage, whose code is identical to base, 1.25x. Hidden ranks only three
-columns there and reads 1.59x. So it is host and first-row noise rather than
-ranking cost (the 16-feature row is the first each run times). No full-search
-gain is visible either: ranking is microseconds against tens of milliseconds of
-search.
+Full-search head/base is 1.03x, 1.07x and 1.04x at 16, 64 and 256 features,
+and the per-run totals of the two sides overlap at 16 and 256 features. The
+excess is not where the ranking changed: stages that run no changed code at a
+measurable scale drift the same way (`raw_sample` 1.19x and 1.09x, unchanged
+code; `grow_tree` 1.16x and 1.09x; `build_search_set` 1.44x at 64 features,
+where error-ranked selection of 64 features costs about a microsecond against
+5 ms), while the stages holding the larger cut pools read 0.90x to 0.97x
+(oblique) and 0.97x to 1.12x (refine). The previous batch of the same section
+without the tree stage read 1.16x, 0.92x and 0.99x, so the direction flips
+between batches: this is host noise of about ±15%, and no full-search gain or
+regression is resolvable on this host. A quiet-machine re-run is the owner
+step to confirm.
 
 Reading: partial selection helps where a large pool is cut down hard, and
 each path was kept or dropped on its own numbers.
@@ -1121,8 +1134,8 @@ each path was kept or dropped on its own numbers.
   1.06x spread that identical linear code shows, with no direction. Refine was
   re-measured after ranking leaves in place (see "Refine, re-run with in-place
   leaf ranking") and now matches base in allocations, bytes and peak, with no
-  measured slowdown. The full-search totals (0.92x to 1.16x) show no direction
-  either. The earlier non-interleaved run that showed
+  measured slowdown. The full-search totals (1.03x to 1.07x) sit inside the host noise and
+  show no resolvable direction. The earlier non-interleaved run that showed
   features 1.07x slower and hidden 1.09x slower did not reproduce here (features
   0.93x to 1.10x, hidden 0.91x to 1.00x). Operation-level gains are realised
   only for large pools (thousands of candidates), which these workloads do not

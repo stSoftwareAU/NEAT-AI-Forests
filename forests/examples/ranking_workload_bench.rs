@@ -7,9 +7,12 @@
 //! `oblique` (`search_oblique`), `refine` (`search_refinements`) and `hidden`
 //! (`append_hidden_columns`). The `full` section times the full search for one
 //! output, stage by stage, on one fixed-seed corpus: `build_search_set`,
-//! `append_hidden_columns`, the stump search, `raw_sample`, `condition_pool`
-//! plus `search_linear_stumps`, `search_oblique` and `search_refinements`.
-//! Only public APIs that exist on the base branch are used, so the identical file runs before and after a change. Fixture building
+//! `append_hidden_columns`, the stump search, tree growth (`grow_tree` for
+//! the unconstrained root plus each `tree_roots` root, as `run.rs` does when
+//! `max_depth > 1`), `raw_sample`, `condition_pool` plus
+//! `search_linear_stumps`, `search_oblique` and `search_refinements`.
+//! Only public APIs that exist on the base branch are used, so the identical
+//! file runs before and after a change. Fixture building
 //! and per-run setup sit outside the timed region, and allocations are counted
 //! for one extra timed-call-only run. Timings are indicative, depend on the
 //! machine, and never gate CI.
@@ -43,6 +46,7 @@ use neat_ai_forests::patch::{Condition, Node, Patch, Provenance};
 use neat_ai_forests::refine::{ForestView, RefineControls, search_refinements};
 use neat_ai_forests::residuals::{ResidualCache, compute_residuals};
 use neat_ai_forests::strategies::{SearchSet, build_search_set, raw_sample};
+use neat_ai_forests::tree::{TreeSearchControls, grow_tree, root_features};
 use neat_core::training_data::TrainingDataConfig;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -533,11 +537,11 @@ fn full_section(cli: &Cli) {
     println!("## Full: full search for one output, stage by stage\n");
     let raw = RAW.load(Relaxed);
     println!(
-        "| features | records | kept | build_search_set ms | append_hidden_columns ms | stumps ms | raw_sample ms | condition_pool + search_linear_stumps ms | search_oblique ms | search_refinements ms | total med ms | total min ms | total max ms | rsd |{}",
+        "| features | records | kept | build_search_set ms | append_hidden_columns ms | stumps ms | grow_tree (1 + tree_roots roots) ms | raw_sample ms | condition_pool + search_linear_stumps ms | search_oblique ms | search_refinements ms | total med ms | total min ms | total max ms | rsd |{}",
         if raw { " total samples ms |" } else { "" }
     );
     println!(
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|{}",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|{}",
         if raw { "---|" } else { "" }
     );
     let counts: &[usize] = if cli.quick { &[16, 64] } else { &[16, 64, 256] };
@@ -578,11 +582,16 @@ fn full_section(cli: &Cli) {
             max_terms: 3,
             factor: 0.05,
         };
+        let tree_controls = TreeSearchControls {
+            stump: controls.clone(),
+            max_depth: cfg.max_depth,
+            growth: cfg.growth,
+        };
         let mut kept = 0;
         let mut iteration = || {
             let (mut hs, mut hb) = (mlp_set.clone(), fx.bins.clone());
             let mut rng = StdRng::seed_from_u64(7);
-            let mut stages = [0f64; 7];
+            let mut stages = [0f64; 8];
             let t = Instant::now();
             let set = build_search_set(&cfg, &fx.bins, &res, fx.dir(), 0, 1).unwrap();
             stages[0] = t.elapsed().as_secs_f64() * 1e3;
@@ -592,14 +601,35 @@ fn full_section(cli: &Cli) {
             stages[1] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box((&h, &hs, &hb));
             let t = Instant::now();
-            let hist =
-                HistogramSet::from_source(&set.source, &set.bins_per_feature(&fx.bins)).unwrap();
-            let stumps = search_stumps(&hist, &set.threshold(&fx.bins), &controls, "cpu");
+            let bins_per_feature = set.bins_per_feature(&fx.bins);
+            let hist = HistogramSet::from_source(&set.source, &bins_per_feature).unwrap();
+            let threshold = set.threshold(&fx.bins);
+            let stumps = search_stumps(&hist, &threshold, &controls, "cpu");
             stages[2] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box(&stumps);
+            // Tree growth as `run.rs` does by default (`max_depth > 1`).
+            let t = Instant::now();
+            let mut roots: Vec<Option<(usize, usize)>> = vec![None];
+            roots.extend(root_features(&stumps, cfg.tree_roots).into_iter().map(Some));
+            let mut grown = Vec::new();
+            for root in roots {
+                grown.push(
+                    grow_tree(
+                        &set.source,
+                        &bins_per_feature,
+                        &threshold,
+                        &|f| set.feature_map[f],
+                        &tree_controls,
+                        root,
+                    )
+                    .unwrap(),
+                );
+            }
+            stages[3] = t.elapsed().as_secs_f64() * 1e3;
+            std::hint::black_box(&grown);
             let t = Instant::now();
             let sample = raw_sample(&set, &set.feature_map, fx.dir(), &fx.bins, 1, 512).unwrap();
-            stages[3] = t.elapsed().as_secs_f64() * 1e3;
+            stages[4] = t.elapsed().as_secs_f64() * 1e3;
             // Production shape: keep equals the pool cap.
             let t = Instant::now();
             let pool = condition_pool(&stumps, &[], &set, &fx.bins, LINEAR_POOL, &mut rng);
@@ -613,12 +643,12 @@ fn full_section(cli: &Cli) {
                 LINEAR_POOL,
             )
             .unwrap();
-            stages[4] = t.elapsed().as_secs_f64() * 1e3;
+            stages[5] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box(&linear);
             let scales = vec![0.6f32; set.feature_map.len()];
             let t = Instant::now();
             let cands = search_oblique(&sample, &scales, &oblique_controls, Some(0), &mut rng);
-            stages[5] = t.elapsed().as_secs_f64() * 1e3;
+            stages[6] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box(&cands);
             let t = Instant::now();
             let out = search_refinements(
@@ -631,17 +661,17 @@ fn full_section(cli: &Cli) {
                 &refine_controls,
             )
             .unwrap();
-            stages[6] = t.elapsed().as_secs_f64() * 1e3;
+            stages[7] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box(&out);
             stages
         };
         let _ = iteration();
-        let runs: Vec<[f64; 7]> = (0..cli.repeats).map(|_| iteration()).collect();
+        let runs: Vec<[f64; 8]> = (0..cli.repeats).map(|_| iteration()).collect();
         let med = |i: usize| summarise(&runs.iter().map(|r| r[i]).collect::<Vec<_>>()).median;
         let totals: Vec<f64> = runs.iter().map(|r| r.iter().sum()).collect();
         let sm = summarise(&totals);
         print!(
-            "| {features} | {records} | {kept} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.1}% |",
+            "| {features} | {records} | {kept} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.1}% |",
             med(0),
             med(1),
             med(2),
@@ -649,6 +679,7 @@ fn full_section(cli: &Cli) {
             med(4),
             med(5),
             med(6),
+            med(7),
             sm.median,
             sm.min,
             sm.max,
