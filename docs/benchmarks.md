@@ -855,7 +855,15 @@ Commands (from `forests/`):
 ```text
 cargo run --release --example ranking_select_bench -- --repeats 5
 cargo run --release --example ranking_workload_bench -- --repeats 5
+cargo run --release --example ranking_select_bench -- --repeats 5 --section leaves
+cargo run --release --example ranking_workload_bench -- --repeats 15 --section refine
+cargo run --release --example ranking_workload_bench -- --repeats 9 --section full
 ```
+
+The refine and full rows below were re-measured with the last three commands,
+the base built from a `git worktree` of a4afe53 with
+`CARGO_TARGET_DIR=<checkout>/target/base-190 cargo build --release --example
+ranking_workload_bench`.
 
 The base for the workload tables ran the identical `ranking_workload_bench.rs`
 on `origin/Develop` (a4afe53), exported with `git archive` into a separate
@@ -886,33 +894,38 @@ Allocation and peak deltas are new minus old per call; the peak is bytes above
 the live bytes at call start. The linear stump rows were measured at commit
 1028e57 with `cargo run --release --example ranking_select_bench -- --section
 linear --repeats 5`, before the linear change was reverted. They are a recorded
-experiment: that section and function no longer exist.
+experiment: that section and function no longer exist. The refine leaf rows
+time the complete operation: both arms compute each leaf's spread from the
+per-leaf sums (`weight`, `sum`, `sum_sq`) inside the comparator, replacing the
+earlier rows that used prebuilt arrays. The old leaf sort allocated a
+32768-byte buffer at n = 4096; the new selection allocates nothing.
 
 | path | rows | speed-up median | min | max | rows below 1.00x | alloc delta | peak delta (B) |
 |---|---|---|---|---|---|---|---|
 | error-ranked features | 23 | 2.42x | 1.11x | 20.60x | 0 | -2 to -1 | -16384 to -8 |
 | hidden columns | 28 | 1.09x | 0.84x | 3.62x | 8 | -1 to 0 | -163840 to 0 |
-| refine leaves | 28 | 1.15x | 0.76x | 11.82x | 10 | -1 to 0 | -32768 to 0 |
+| refine leaves | 28 | 1.29x | 0.75x | 21.79x | 7 | -1 to 0 | -32768 to 0 |
 | linear stumps (experiment, not retained) | 28 | 1.03x | 0.46x | 6.74x | 7 | 0 to +2 | 0 to +32768 |
 | oblique candidates | 28 | 1.07x | 0.59x | 2.24x | 8 | 0 to +2 | 0 to +32768 |
 
 Restricted to pools of 64 or more, the median speed-up is 4.05x (error-ranked,
-minimum 2.12x), 1.19x (hidden, minimum 0.84x), 1.63x (leaves, minimum 0.90x),
+minimum 2.12x), 1.19x (hidden, minimum 0.84x), 1.79x (leaves, minimum 0.87x),
 1.84x (linear experiment, minimum 1.00x) and 1.15x (oblique, minimum 0.95x). With
 `keep = n` the error-ranked path is 13.97x to 20.60x faster at n of 64 or more
 because nothing needs ordering before the final index sort, while the other
 four (linear included) are 0.95x to 1.43x there.
 
 Every row below 0.90x (all are timings of 0.01 to 0.5 microseconds per call,
-or the single hidden row at 64 candidates):
+except the hidden row at 64 candidates and the refine row at 512 candidates,
+which is 30 microseconds with 16% spread and a cap one below the pool):
 
 | path | n | keep | old us | new us | speed-up | new rsd |
 |---|---|---|---|---|---|---|
 | hidden columns | 64 | 63 | 1.603 | 1.912 | 0.84x | 3.1% |
-| refine leaves | 4 | 2 | 0.022 | 0.027 | 0.81x | 6.7% |
-| refine leaves | 4 | 3 | 0.022 | 0.029 | 0.76x | 3.2% |
-| refine leaves | 8 | 4 | 0.050 | 0.063 | 0.79x | 6.7% |
-| refine leaves | 8 | 7 | 0.056 | 0.068 | 0.82x | 2.3% |
+| refine leaves | 4 | 2 | 0.061 | 0.074 | 0.82x | 22.0% |
+| refine leaves | 4 | 3 | 0.061 | 0.082 | 0.75x | 3.1% |
+| refine leaves | 8 | 7 | 0.091 | 0.112 | 0.81x | 0.3% |
+| refine leaves | 512 | 511 | 29.660 | 34.288 | 0.87x | 16.3% |
 | linear stumps (experiment) | 4 | 1 | 0.042 | 0.071 | 0.60x | 10.8% |
 | linear stumps (experiment) | 4 | 2 | 0.042 | 0.087 | 0.48x | 5.9% |
 | linear stumps (experiment) | 4 | 3 | 0.037 | 0.081 | 0.46x | 2.7% |
@@ -938,7 +951,7 @@ samples per row, and the table gives the median of those 10 and the relative
 standard deviation of the same 10. `head/base` above 1.00x means head was
 slower. Config columns are, in order: Features `features records fraction`;
 Linear `features records pool keep`; Oblique `features records combos count`;
-Refine `features records leaves cap`; Hidden `inputs records hidden max`.
+Hidden `inputs records hidden max`.
 Allocation counts, bytes and peak come from one extra timed-call-only run
 (identical between runs of one side).
 
@@ -978,63 +991,103 @@ base), so their head/base ratios are the host noise floor for this method:
 | Oblique | 16 20000 256 1 | 63.16 | 61.97 | 0.98x | 3.5% | 3.3% | 3135/3136 | 92413507/92415747 | 506561/506561 |
 | Oblique | 16 20000 256 4 | 70.09 | 68.11 | 0.97x | 3.0% | 3.0% | 3433/3434 | 101382654/101384894 | 506561/506561 |
 | Oblique | 16 20000 256 all | 637.28 | 640.80 | 1.01x | 2.5% | 1.4% | 31897/31897 | 959947352/959947352 | 611985/611985 |
-| Refine | 8 30000 8 1 | 2.98 | 3.32 | 1.12x | 3.0% | 5.0% | 90822/90824 | 2639862/2640054 | 345158/345350 |
-| Refine | 8 30000 8 4 | 6.89 | 7.24 | 1.05x | 3.0% | 2.4% | 273220/273222 | 8905502/8905694 | 446846/447038 |
-| Refine | 8 30000 8 all | 13.87 | 14.16 | 1.02x | 25.6% | 3.6% | 516430/516432 | 17257531/17257723 | 582150/582342 |
 | Hidden | 6 40000 3 1 | 4.32 | 3.94 | 0.91x | 7.1% | 6.5% | 88165/88165 | 3348618/3348618 | 506078/506078 |
 | Hidden | 6 40000 3 2 | 4.38 | 4.19 | 0.96x | 6.2% | 5.4% | 88167/88167 | 3428806/3428806 | 583738/583738 |
 | Hidden | 6 40000 3 all | 4.41 | 4.43 | 1.00x | 5.1% | 5.0% | 88169/88169 | 3508994/3508994 | 664022/664022 |
 
 Median `head/base` per strategy: features 0.96x (0.93x to 1.10x), linear
-(noise floor) 0.97x (0.85x to 1.06x), oblique 0.98x (0.90x to 1.02x), refine
-1.05x (1.02x to 1.12x), hidden 0.96x (0.91x to 1.00x). Allocation counts move by
-at most 2 and peaks do not move, apart from refine's +192 bytes.
+(noise floor) 0.97x (0.85x to 1.06x), oblique 0.98x (0.90x to 1.02x), hidden
+0.96x (0.91x to 1.00x). Allocation counts move by at most 2 and peaks do not
+move.
 
-#### Selected search stages
+#### Refine, re-run with in-place leaf ranking
 
-This is not full search timing: it sums the five stage timers below and leaves
-out `raw_sample` and `search_linear_stumps`. One row times those stages of one
-search iteration on a fixed-seed corpus (10000 records,
-32 bins, seed 61, 25% error-ranked feature fraction, the default
-`search_controls()`), stage by stage, in this order: `build_search_set`
-(`FeatureSelection::ErrorRanked`), `append_hidden_columns` (max 8, on
-`small_mlp`, with its own set and bin-cache clone built before the timer),
-`HistogramSet::from_source` plus `search_stumps`, `search_oblique` (count 4,
-random combos 16, on a `raw_sample` of the selected features, sample read
-outside the timer) and `search_refinements` (4 leaves, on an identity creature
-carrying an eight-leaf tree, with its own set). Hidden and refine need
-different creatures, so each runs on its own fixture inside the same
-iteration. Stage columns are the mean of the four run medians (5 samples
-each); the total is the median over all 10 per-iteration totals per side, taken
-from the same ABBA runs. Reproduce with `--section full`.
+The first workload run (above) was taken before `refine::rank_leaves` read each
+leaf's spread and UUID in place, and its refine rows were slightly above 1.00x
+with 2 more allocations and 192 more bytes of peak from the two per-leaf
+arrays. Refine was re-run after that change as three interleaved pairs (head,
+base, head, base, head, base), each `ranking_workload_bench --repeats 15
+--section refine`. The base binary is the same `ranking_workload_bench.rs`
+built in a `git worktree` of a4afe53 with
+`CARGO_TARGET_DIR=<checkout>/target/base-190 cargo build --release --example
+ranking_workload_bench`. Base and head ms are the median of the three run
+medians per side. The head also carries #193 and #195 (residual and baseline
+changes), which sit outside the ranking.
+
+| leaf cap | base run medians ms | head run medians ms | base ms | head ms | head/base | base min ms | head min ms | allocs b/h | bytes b/h | peak b/h |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 6.30, 6.79, 7.28 | 4.97, 6.99, 5.35 | 6.79 | 5.35 | 0.79x | 4.86-4.89 | 4.46-4.53 | 90822/90822 | 2639862/2639862 | 345158/345158 |
+| 4 | 12.75, 14.96, 14.84 | 10.08, 12.80, 12.81 | 14.84 | 12.80 | 0.86x | 9.39-10.40 | 9.85-10.02 | 273220/273220 | 8905502/8905502 | 446846/446846 |
+| all | 23.40, 24.95, 24.17 | 24.19, 24.70, 26.40 | 24.17 | 24.70 | 1.02x | 19.72-20.02 | 19.51-21.62 | 516430/516430 | 17257531/17257531 | 582150/582150 |
+
+Allocations, bytes and peak now equal base exactly (the version in PR #192
+added 2 allocations and 192 bytes of peak for the two arrays). Timings show no
+slowdown: 0.79x to 1.02x, with 8% to 23% spread per run. Refine parity is
+established within the host's noise and the change is retained.
+
+#### Full search, stage by stage
+
+One row times the whole search for one output on a fixed-seed corpus (10000
+records, 32 bins, seed 61, 25% error-ranked feature fraction, the default
+`search_controls()`), in seven stages in this order:
+
+1. `build_search_set` (`FeatureSelection::ErrorRanked`).
+2. `append_hidden_columns` (max 8, on `small_mlp`, with its own set and
+   bin-cache clone built before the timer).
+3. Stumps: `HistogramSet::from_source` plus `search_stumps`.
+4. `raw_sample` of the selected features, now inside its own timer.
+5. `condition_pool` of 24 from the stumps, then `search_linear_stumps` with
+   keep 24.
+6. `search_oblique` (count 4, random combos 16, on the `raw_sample` from
+   stage 4).
+7. `search_refinements` (4 leaves, on an identity creature carrying an
+   eight-leaf tree, with its own set).
+
+Hidden and refine need different creatures, so each runs on its own fixture
+inside the same search. Six runs were interleaved in the order base, head,
+head, base, base, head, each `--repeats 9 --section full`. Each cell is the
+median of the three run medians per side. Reproduce with `--section full`.
 
 | features | kept | stage | base ms | head ms | head/base |
 |---|---|---|---|---|---|
-| 16 | 4 | build_search_set | 0.94 | 0.87 | 0.93x |
-| 16 | 4 | append_hidden_columns | 1.82 | 1.73 | 0.95x |
-| 16 | 4 | stumps | 0.06 | 0.06 | 0.92x |
-| 16 | 4 | search_oblique | 6.00 | 5.54 | 0.92x |
-| 16 | 4 | search_refinements | 2.59 | 2.51 | 0.97x |
-| 16 | 4 | **total (median of 10)** | 11.53 | 10.71 | 0.93x |
-| 64 | 16 | build_search_set | 3.42 | 3.77 | 1.10x |
-| 64 | 16 | append_hidden_columns | 3.83 | 3.38 | 0.88x |
-| 64 | 16 | stumps | 0.24 | 0.20 | 0.83x |
-| 64 | 16 | search_oblique | 7.68 | 7.83 | 1.02x |
-| 64 | 16 | search_refinements | 4.70 | 4.38 | 0.93x |
-| 64 | 16 | **total (median of 10)** | 19.97 | 19.61 | 0.98x |
-| 256 | 64 | build_search_set | 17.33 | 16.85 | 0.97x |
-| 256 | 64 | append_hidden_columns | 11.66 | 11.21 | 0.96x |
-| 256 | 64 | stumps | 0.80 | 0.80 | 1.01x |
-| 256 | 64 | search_oblique | 17.94 | 17.27 | 0.96x |
-| 256 | 64 | search_refinements | 13.11 | 12.81 | 0.98x |
-| 256 | 64 | **total (median of 10)** | 60.62 | 59.15 | 0.98x |
+| 16 | 4 | build_search_set | 1.33 | 1.79 | 1.35x |
+| 16 | 4 | append_hidden_columns | 2.59 | 4.11 | 1.59x |
+| 16 | 4 | stumps | 0.08 | 0.15 | 1.88x |
+| 16 | 4 | raw_sample | 0.35 | 0.39 | 1.11x |
+| 16 | 4 | condition_pool + search_linear_stumps | 1.09 | 1.36 | 1.25x |
+| 16 | 4 | search_oblique | 12.84 | 13.75 | 1.07x |
+| 16 | 4 | search_refinements | 3.90 | 4.11 | 1.05x |
+| 16 | 4 | **total (median of run medians)** | 23.66 | 27.54 | 1.16x |
+| 64 | 16 | build_search_set | 7.44 | 5.28 | 0.71x |
+| 64 | 16 | append_hidden_columns | 5.53 | 5.64 | 1.02x |
+| 64 | 16 | stumps | 0.31 | 0.31 | 1.00x |
+| 64 | 16 | raw_sample | 1.39 | 1.47 | 1.06x |
+| 64 | 16 | condition_pool + search_linear_stumps | 4.43 | 4.46 | 1.01x |
+| 64 | 16 | search_oblique | 15.77 | 14.66 | 0.93x |
+| 64 | 16 | search_refinements | 9.02 | 8.47 | 0.94x |
+| 64 | 16 | **total (median of run medians)** | 47.17 | 43.37 | 0.92x |
+| 256 | 64 | build_search_set | 34.58 | 36.13 | 1.04x |
+| 256 | 64 | append_hidden_columns | 21.86 | 23.67 | 1.08x |
+| 256 | 64 | stumps | 1.23 | 1.34 | 1.09x |
+| 256 | 64 | raw_sample | 6.30 | 6.96 | 1.10x |
+| 256 | 64 | condition_pool + search_linear_stumps | 20.52 | 21.38 | 1.04x |
+| 256 | 64 | search_oblique | 38.21 | 37.01 | 0.97x |
+| 256 | 64 | search_refinements | 24.89 | 24.81 | 1.00x |
+| 256 | 64 | **total (median of run medians)** | 151.08 | 149.19 | 0.99x |
 
-Head/base for the summed stages is 0.93x, 0.98x and 0.98x at 16, 64 and 256
-features, so partial selection does not slow those stages and does not
-measurably speed them up either. Individual stage ratios range from 0.83x to
-1.10x with no stage consistently on one side across feature counts. Two rows
-fall outside the 0.85x to 1.06x linear noise floor: `stumps` at 64 features
-(0.83x, a sub-millisecond stage) and `build_search_set` at 64 features (1.10x).
+Run totals per side, in ms: 16 features base 19.16, 25.94, 23.66 and head
+27.56, 27.54, 26.33; 64 features base 45.35, 51.76, 47.17 and head 41.95,
+43.37, 46.15; 256 features base 155.92, 151.08, 150.83 and head 142.94,
+149.19, 154.69.
+
+Full-search head/base is 1.16x, 0.92x and 0.99x at 16, 64 and 256 features.
+The 16-feature excess also shows in stages that call no code this issue
+changed, or only nanoseconds of it: stumps 1.88x, `raw_sample` 1.11x and the
+linear stage, whose code is identical to base, 1.25x. Hidden ranks only three
+columns there and reads 1.59x. So it is host and first-row noise rather than
+ranking cost (the 16-feature row is the first each run times). No full-search
+gain is visible either: ranking is microseconds against tens of milliseconds of
+search.
 
 Reading: partial selection helps where a large pool is cut down hard, and
 each path was kept or dropped on its own numbers.
@@ -1047,7 +1100,7 @@ each path was kept or dropped on its own numbers.
   The new call shows 0 allocations, 0 bytes and 0 peak in every error-ranked
   row, because it selects within the input vector it is handed.
 - Hidden columns and refine leaves: retained. Wins grow with pool size, for
-  example hidden 1.34x to 3.62x and refine 3.80x to 11.82x at n of 64 or more
+  example hidden 1.34x to 3.62x and refine 4.23x to 21.79x at n of 64 or more
   with small caps. The slower rows are tiny pools costing a few tens of
   nanoseconds, or caps near the full pool, where sorting the kept prefix
   dominates (0.84x at hidden n = 64, keep 63).
@@ -1061,18 +1114,15 @@ each path was kept or dropped on its own numbers.
   is noise. Stage 2 never binds. The enumerate Vec raises peak by 32768 bytes
   (about 8%) at n = 4096.
 - Linear stumps: not retained (see below).
-- Enclosing workloads: no gain visible, and no consistent slowdown except
-  possibly refine. The ranking is a negligible share (a few microseconds
-  against milliseconds of histogram, residual and search work). In the
-  interleaved runs, features (median 0.96x), hidden (0.96x), oblique (0.98x)
-  and the selected-stage totals (0.93x to 0.98x) sit within the 0.85x to 1.06x
-  spread that identical linear code shows, with no direction. Refine is the one
-  exception: all three rows are above 1.00x (1.12x, 1.05x, 1.02x; median 1.05x),
-  while no other strategy has more than two rows above 1.05x. The 1.05x and
-  1.02x rows are inside the 0.85x to 1.06x linear noise floor, but the 1.12x
-  row is outside it, so refine may be slightly slower and parity is not
-  established. Refine head also allocates 2 more times per call and peaks 192
-  bytes higher. The earlier non-interleaved run that showed
+- Enclosing workloads: no gain visible, and no consistent slowdown. The
+  ranking is a negligible share (a few microseconds against milliseconds of
+  histogram, residual and search work). In the interleaved runs, features
+  (median 0.96x), hidden (0.96x) and oblique (0.98x) sit within the 0.85x to
+  1.06x spread that identical linear code shows, with no direction. Refine was
+  re-measured after ranking leaves in place (see "Refine, re-run with in-place
+  leaf ranking") and now matches base in allocations, bytes and peak, with no
+  measured slowdown. The full-search totals (0.92x to 1.16x) show no direction
+  either. The earlier non-interleaved run that showed
   features 1.07x slower and hidden 1.09x slower did not reproduce here (features
   0.93x to 1.10x, hidden 0.91x to 1.00x). Operation-level gains are realised
   only for large pools (thousands of candidates), which these workloads do not
