@@ -5,10 +5,11 @@
 //! synthetic, fixed-seed fixture: `features` (`build_search_set` with
 //! error-ranked feature selection), `linear` (`search_linear_stumps`),
 //! `oblique` (`search_oblique`), `refine` (`search_refinements`) and `hidden`
-//! (`append_hidden_columns`). The `full` section times five selected
-//! search stages per row, stage by stage, on one fixed-seed corpus; it leaves
-//! out `raw_sample` and `search_linear_stumps`, so it is not full search timing. Only public APIs that exist on the base branch are
-//! used, so the identical file runs before and after a change. Fixture building
+//! (`append_hidden_columns`). The `full` section times the full search for one
+//! output, stage by stage, on one fixed-seed corpus: `build_search_set`,
+//! `append_hidden_columns`, the stump search, `raw_sample`, `condition_pool`
+//! plus `search_linear_stumps`, `search_oblique` and `search_refinements`.
+//! Only public APIs that exist on the base branch are used, so the identical file runs before and after a change. Fixture building
 //! and per-run setup sit outside the timed region, and allocations are counted
 //! for one extra timed-call-only run. Timings are indicative, depend on the
 //! machine, and never gate CI.
@@ -525,15 +526,18 @@ fn hidden_section(cli: &Cli) {
     println!();
 }
 
+/// Condition-pool cap (and keep) for the full-search linear stage.
+const LINEAR_POOL: usize = 24;
+
 fn full_section(cli: &Cli) {
-    println!("## Full: five selected search stages (not a full search), stage by stage\n");
+    println!("## Full: full search for one output, stage by stage\n");
     let raw = RAW.load(Relaxed);
     println!(
-        "| features | records | kept | build_search_set ms | append_hidden_columns ms | stumps ms | search_oblique ms | search_refinements ms | total med ms | total min ms | total max ms | rsd |{}",
+        "| features | records | kept | build_search_set ms | append_hidden_columns ms | stumps ms | raw_sample ms | condition_pool + search_linear_stumps ms | search_oblique ms | search_refinements ms | total med ms | total min ms | total max ms | rsd |{}",
         if raw { " total samples ms |" } else { "" }
     );
     println!(
-        "|---|---|---|---|---|---|---|---|---|---|---|---|{}",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|{}",
         if raw { "---|" } else { "" }
     );
     let counts: &[usize] = if cli.quick { &[16, 64] } else { &[16, 64, 256] };
@@ -578,7 +582,7 @@ fn full_section(cli: &Cli) {
         let mut iteration = || {
             let (mut hs, mut hb) = (mlp_set.clone(), fx.bins.clone());
             let mut rng = StdRng::seed_from_u64(7);
-            let mut stages = [0f64; 5];
+            let mut stages = [0f64; 7];
             let t = Instant::now();
             let set = build_search_set(&cfg, &fx.bins, &res, fx.dir(), 0, 1).unwrap();
             stages[0] = t.elapsed().as_secs_f64() * 1e3;
@@ -593,12 +597,28 @@ fn full_section(cli: &Cli) {
             let stumps = search_stumps(&hist, &set.threshold(&fx.bins), &controls, "cpu");
             stages[2] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box(&stumps);
-            // The sample is read outside the timer; the oblique search is not.
+            let t = Instant::now();
             let sample = raw_sample(&set, &set.feature_map, fx.dir(), &fx.bins, 1, 512).unwrap();
+            stages[3] = t.elapsed().as_secs_f64() * 1e3;
+            // Production shape: keep equals the pool cap.
+            let t = Instant::now();
+            let pool = condition_pool(&stumps, &[], &set, &fx.bins, LINEAR_POOL, &mut rng);
+            let linear = search_linear_stumps(
+                &set,
+                &fx.bins,
+                &pool,
+                &controls,
+                set.features(),
+                1,
+                LINEAR_POOL,
+            )
+            .unwrap();
+            stages[4] = t.elapsed().as_secs_f64() * 1e3;
+            std::hint::black_box(&linear);
             let scales = vec![0.6f32; set.feature_map.len()];
             let t = Instant::now();
             let cands = search_oblique(&sample, &scales, &oblique_controls, Some(0), &mut rng);
-            stages[3] = t.elapsed().as_secs_f64() * 1e3;
+            stages[5] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box(&cands);
             let t = Instant::now();
             let out = search_refinements(
@@ -611,22 +631,24 @@ fn full_section(cli: &Cli) {
                 &refine_controls,
             )
             .unwrap();
-            stages[4] = t.elapsed().as_secs_f64() * 1e3;
+            stages[6] = t.elapsed().as_secs_f64() * 1e3;
             std::hint::black_box(&out);
             stages
         };
         let _ = iteration();
-        let runs: Vec<[f64; 5]> = (0..cli.repeats).map(|_| iteration()).collect();
+        let runs: Vec<[f64; 7]> = (0..cli.repeats).map(|_| iteration()).collect();
         let med = |i: usize| summarise(&runs.iter().map(|r| r[i]).collect::<Vec<_>>()).median;
         let totals: Vec<f64> = runs.iter().map(|r| r.iter().sum()).collect();
         let sm = summarise(&totals);
         print!(
-            "| {features} | {records} | {kept} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.1}% |",
+            "| {features} | {records} | {kept} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.1}% |",
             med(0),
             med(1),
             med(2),
             med(3),
             med(4),
+            med(5),
+            med(6),
             sm.median,
             sm.min,
             sm.max,

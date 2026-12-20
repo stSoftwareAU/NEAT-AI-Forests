@@ -3,8 +3,9 @@
 //! benchmarks. These are the pre-change comparators for the four ranking sites
 //! (linear-stump ranking was evaluated and kept as is, so it has no copy
 //! here). The sort and truncate steps are verbatim; the one difference is that
-//! `rank_hidden_columns` and `rank_leaves` take the values the old code read in
-//! place (`eligible`, and each leaf's `spread()` and `attach.uuid`) as slices.
+//! `rank_hidden_columns` takes `eligible` as a slice, and `rank_leaves` takes
+//! closures for each leaf's `spread()` and `attach.uuid`, called inside the
+//! comparator as the old code did.
 //! They must not be edited to track live code.
 
 use super::ObliqueCandidate;
@@ -33,13 +34,18 @@ pub fn rank_hidden_columns(
 }
 
 /// `refine::search_refinements`: leaves by residual spread, then UUID, then
-/// index, capped at `leaves`. `spread[x]` is `stats[x].spread()` and
-/// `uuid[x]` is `view.leaves[x].attach.uuid`.
-pub fn rank_leaves(ranked: &mut Vec<usize>, spread: &[f64], uuid: &[&str], leaves: usize) {
+/// index, capped at `leaves`. `spread(x)` is `stats[x].spread()` and `uuid(x)`
+/// is `view.leaves[x].attach.uuid`.
+pub fn rank_leaves<'a>(
+    ranked: &mut Vec<usize>,
+    leaves: usize,
+    spread: impl Fn(usize) -> f64,
+    uuid: impl Fn(usize) -> &'a str,
+) {
     ranked.sort_by(|&a, &b| {
-        spread[b]
-            .total_cmp(&spread[a])
-            .then_with(|| uuid[a].cmp(uuid[b]))
+        spread(b)
+            .total_cmp(&spread(a))
+            .then_with(|| uuid(a).cmp(uuid(b)))
             .then_with(|| a.cmp(&b))
     });
     ranked.truncate(leaves);
