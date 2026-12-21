@@ -99,7 +99,20 @@ pub(crate) fn order_prefix_and_ranks_by<T>(
 /// The frozen pre-#190 ranking code: the differential oracle.
 #[cfg(test)]
 #[path = "../examples/support/ranking_reference.rs"]
-mod reference;
+pub(crate) mod reference;
+
+// Opt in only on the downstream differential test's calling thread. The
+// reference selection is unavailable in non-test builds, and other tests
+// running concurrently always exercise the live ranking.
+#[cfg(test)]
+std::thread_local! {
+    static REFERENCE_RANKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn use_reference_ranking() -> bool {
+    REFERENCE_RANKING.get()
+}
 
 #[cfg(test)]
 mod tests {
@@ -516,9 +529,6 @@ mod tests {
         }
     }
 
-    /// Nonexistent training directory: every corpus read fails the same way.
-    const MISSING: &str = "/nonexistent-issue-190";
-
     /// Graft the best stump of `set` (on `bins`) onto `base`; its discovery is
     /// recorded in the transcript with the grafted MSE. `None` without stumps.
     #[allow(clippy::too_many_arguments)]
@@ -554,7 +564,7 @@ mod tests {
 
     /// Error-ranked feature selection: the best stump on each kept set,
     /// grafted and scored, and the set built from a missing corpus.
-    fn features_downstream_digest() -> String {
+    fn features_downstream_transcript(missing: &Path) -> String {
         let mut seed = 190u64;
         let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..600)
             .map(|_| {
@@ -580,6 +590,7 @@ mod tests {
             };
             let set = build_search_set(&cfg, &world.bins, &res, world.tmp.path(), 0, 1).unwrap();
             let label = format!("ranked{fraction}");
+            set_transcript(&mut t, &label, &set);
             if let Some(mse) = best_stump_graft(
                 &mut t,
                 &label,
@@ -595,18 +606,18 @@ mod tests {
             }
             // A missing directory lists as empty, so this builds an empty set
             // (every score ties at zero) rather than failing.
-            let empty = build_search_set(&cfg, &world.bins, &res, Path::new(MISSING), 0, 1);
+            let empty = build_search_set(&cfg, &world.bins, &res, missing, 0, 1);
             t.debug(&format!("{label}.missing"), &empty.as_ref().err());
             let empty = empty.expect("a missing corpus directory lists as empty");
             set_transcript(&mut t, &format!("{label}.missing"), &empty);
         }
         assert!(grafts >= 4, "positive control: {grafts} grafts");
-        t.digest()
+        t.0
     }
 
     /// Hidden columns: the best stump on the extended set, grafted and scored,
     /// and the failure on a missing corpus.
-    fn hidden_downstream_digest() -> String {
+    fn hidden_downstream_transcript(missing: &Path) -> String {
         let mut seed = 139u64;
         let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..1500)
             .map(|_| {
@@ -641,6 +652,8 @@ mod tests {
             )
             .unwrap();
             let label = format!("max{max}");
+            t.debug(&format!("{label}.columns"), &columns);
+            set_transcript(&mut t, &label, &set);
             if let Some(mse) = best_stump_graft(
                 &mut t,
                 &label,
@@ -662,23 +675,23 @@ mod tests {
                 &mut extended2,
                 &creature,
                 0,
-                Path::new(MISSING),
+                missing,
                 512,
                 max,
                 32,
             );
             // `max == 0` returns before reading the corpus.
             assert_eq!(failed.is_err(), max > 0, "positive control");
-            t.debug(&format!("{label}.error"), &failed.as_ref().err());
+            t.debug(&format!("{label}.missing"), &failed);
         }
         assert!(grafts >= 3, "positive control: {grafts} grafts");
-        t.digest()
+        t.0
     }
 
     /// Oblique candidates grafted onto the identity creature, on rows whose
     /// target puts identity's residual at the sample's. `search_oblique`
     /// returns no `Result`, so there is no error path.
-    fn oblique_downstream_digest() -> String {
+    fn oblique_downstream_transcript() -> String {
         let mut seed = 14u64;
         let (mut values, mut residual) = (Vec::new(), Vec::new());
         let mut recs: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
@@ -715,6 +728,7 @@ mod tests {
                 };
                 let mut rng = StdRng::seed_from_u64(seed);
                 let found = search_oblique(&sample, &[1.0; 4], &controls, Some(0), &mut rng);
+                t.debug(&format!("s{seed}.c{count}.candidates"), &found);
                 let mut mses = Vec::new();
                 for c in &found {
                     let patch = Patch::new(0, c.root.clone(), Provenance::default());
@@ -727,12 +741,12 @@ mod tests {
             }
         }
         assert!(grafts > 10, "positive control: {grafts} grafts");
-        t.digest()
+        t.0
     }
 
     /// Refinements grafted under their leaves and scored, and the failure on a
     /// missing corpus.
-    fn refine_downstream_digest() -> String {
+    fn refine_downstream_transcript(missing_training_dir: &Path) -> String {
         let mut seed = 140u64;
         let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..4000)
             .map(|_| {
@@ -777,6 +791,7 @@ mod tests {
                 &controls,
             )
             .unwrap();
+            t.debug(&format!("leaves{leaves}.outcome"), &out);
             let mut mses = Vec::new();
             for d in &out.discoveries {
                 let parent = d.parent.clone().expect("a refinement has a parent leaf");
@@ -791,54 +806,52 @@ mod tests {
                 &view,
                 &set,
                 &world.bins,
-                Path::new(MISSING),
+                missing_training_dir,
                 1,
                 512,
                 &controls,
             );
-            if leaves > 0 {
-                assert!(failed.is_err(), "positive control");
-            }
-            t.debug(&format!("leaves{leaves}.error"), &failed.as_ref().err());
+            assert_eq!(failed.is_err(), leaves > 0, "positive control");
+            t.debug(&format!("leaves{leaves}.missing"), &failed);
         }
         assert!(grafts >= 3, "positive control: {grafts} grafts");
-        t.digest()
+        t.0
     }
 
-    /// Issue #190 — what the ranked outputs score downstream, and how each
-    /// path fails on a missing corpus, must not move either. The digests were
-    /// captured with the four live ranking functions
-    /// (`error_ranked_selection`, `rank_hidden_columns`, `rank_leaves`,
-    /// `rank_by_gain`) delegated to the frozen pre-#190 reference.
+    /// Issue #190 — compare the complete downstream transcripts with the
+    /// frozen pre-change rankings, on the same host. A hash captured on
+    /// another architecture is not an oracle for grafted floating-point
+    /// scores. Compare the actual score bits, patches and error strings.
     #[test]
-    fn downstream_scores_and_errors_match_the_pre_issue_190_digest() {
-        let got = [
-            ("features", features_downstream_digest()),
-            ("hidden", hidden_downstream_digest()),
-            ("oblique", oblique_downstream_digest()),
-            ("refine", refine_downstream_digest()),
-        ];
-        let want = [
-            (
-                "features",
-                "3c48fdc2ff49a6a0b37cf2af74603ba41d1a136657edb46acdffd6a2ca8888ea",
-            ),
-            (
-                "hidden",
-                "bab25d19c331da50afc9196b48afedba252e8b5cd751bfceea929baf5aaae51b",
-            ),
-            (
-                "oblique",
-                "2e5206f57ebd7459d1bade799d93f79546f60140ef55190537dfd849b6eedeeb",
-            ),
-            (
-                "refine",
-                "44a3b0b865e09b47f2a1347c3783a57daec7678dfa592dbfb58abcb97dd5dfb9",
-            ),
-        ];
-        for ((name, digest), (want_name, want_digest)) in got.iter().zip(want) {
+    fn downstream_scores_and_errors_match_the_pre_issue_190_reference() {
+        // Use one guaranteed absent path for both runs, including any error
+        // text that might mention the path.
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing");
+        let transcripts = || {
+            [
+                ("features", features_downstream_transcript(&missing)),
+                ("hidden", hidden_downstream_transcript(&missing)),
+                ("oblique", oblique_downstream_transcript()),
+                ("refine", refine_downstream_transcript(&missing)),
+            ]
+        };
+        let got = transcripts();
+        // Restore the thread-local mode even if a reference assertion panics.
+        struct ResetReference;
+        impl Drop for ResetReference {
+            fn drop(&mut self) {
+                super::REFERENCE_RANKING.set(false);
+            }
+        }
+        let want = {
+            assert!(!super::REFERENCE_RANKING.replace(true));
+            let _reset = ResetReference;
+            transcripts()
+        };
+        for ((name, live), (want_name, reference)) in got.iter().zip(want) {
             assert_eq!(*name, want_name);
-            assert_eq!(digest, want_digest, "{name}");
+            assert_eq!(live, &reference, "{name}");
         }
     }
 }

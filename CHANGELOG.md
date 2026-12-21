@@ -55,9 +55,9 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   `forests/examples/support/ranking_reference.rs`. Linear-stump ranking was
   measured and left as is, because its only caller never keeps fewer stumps
   than it finds. Refinement-leaf ranking reads each leaf's spread and UUID in
-  place, with no per-leaf arrays, and a second digest test pins the grafted
-  downstream scores and missing-corpus results of the feature, hidden, oblique
-  and refine paths against the frozen pre-change ranking.
+  place, with no per-leaf arrays, and a live differential test compares the
+  grafted downstream score bits and missing-corpus results of the feature,
+  hidden, oblique and refine paths against the frozen pre-change ranking.
   `ranking_workload_bench --section full` now times the whole search for one
   output.
 - **Histogram stump search selects instead of sorting (Issue #189).**

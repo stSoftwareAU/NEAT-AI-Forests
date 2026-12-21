@@ -451,6 +451,11 @@ pub fn rank_leaves<'a>(
     spread: impl Fn(usize) -> f64,
     uuid: impl Fn(usize) -> &'a str,
 ) {
+    #[cfg(test)]
+    if crate::select::use_reference_ranking() {
+        crate::select::reference::rank_leaves(ranked, leaves, spread, uuid);
+        return;
+    }
     // The comparator ends in the index, so it is total.
     crate::select::top_k_by(ranked, leaves, |&a, &b| {
         spread(b)
