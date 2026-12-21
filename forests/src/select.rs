@@ -99,11 +99,25 @@ pub(crate) fn order_prefix_and_ranks_by<T>(
 /// The frozen pre-#190 ranking code: the differential oracle.
 #[cfg(test)]
 #[path = "../examples/support/ranking_reference.rs"]
-mod reference;
+pub(crate) mod reference;
+
+// Opt in only on the downstream differential test's calling thread. The
+// reference selection is unavailable in non-test builds, and other tests
+// running concurrently always exercise the live ranking.
+#[cfg(test)]
+std::thread_local! {
+    static REFERENCE_RANKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn use_reference_ranking() -> bool {
+    REFERENCE_RANKING.get()
+}
 
 #[cfg(test)]
 mod tests {
     use std::fmt::Debug;
+    use std::path::Path;
 
     use neat_core::CreatureExport;
     use neat_core::training_data::TrainingDataConfig;
@@ -514,6 +528,332 @@ mod tests {
             assert_eq!(digest, want_digest, "{name}");
         }
     }
+
+    /// Graft the best stump of `set` (on `bins`) onto `base`; its discovery is
+    /// recorded in the transcript with the grafted MSE. `None` without stumps.
+    #[allow(clippy::too_many_arguments)]
+    fn best_stump_graft(
+        t: &mut Transcript,
+        label: &str,
+        world: &World,
+        set: &SearchSet,
+        bins: &BinCache,
+        controls: &SearchControls,
+        base: &CreatureExport,
+        columns: Option<&crate::hidden::HiddenColumns>,
+    ) -> Option<f64> {
+        let hist = HistogramSet::from_source(&set.source, &set.bins_per_feature(bins)).unwrap();
+        let stumps = search_stumps(&hist, &set.threshold(bins), controls, "cpu");
+        let Some(best) = stumps.first() else {
+            t.debug(&format!("{label}.stump"), &"none");
+            return None;
+        };
+        let d =
+            crate::candidates::Discovery::from_stump(best, set.feature_map[best.feature], "cpu");
+        let mut patch = Patch::new(0, d.root.clone(), Provenance::default());
+        if let Some(columns) = columns {
+            columns.resolve(&mut patch);
+        }
+        t.debug(&format!("{label}.root"), &patch.root);
+        t.f64s(&format!("{label}.gain"), &[best.gain]);
+        let grafted = graft_patch(base, &patch).unwrap().creature;
+        let mse = world.mse(&grafted);
+        t.f64s(&format!("{label}.mse"), &[mse]);
+        Some(mse)
+    }
+
+    /// Error-ranked feature selection: the best stump on each kept set,
+    /// grafted and scored, and the set built from a missing corpus.
+    fn features_downstream_transcript(missing: &Path) -> String {
+        let mut seed = 190u64;
+        let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..600)
+            .map(|_| {
+                let mut x: Vec<f32> = (0..8).map(|_| lcg(&mut seed)).collect();
+                x[5] = x[0];
+                x[6] = 0.25;
+                x[7] = -0.5;
+                let y = x[0] + if x[1] > 0.2 { 0.5 } else { 0.0 } + 0.1 * x[2];
+                (x, vec![y])
+            })
+            .collect();
+        let world = World::new(&recs, 8, 1, 16);
+        let base = identity_creature(8, 1);
+        let res = world.residuals(&base);
+        let mut t = Transcript::default();
+        let mut grafts = 0;
+        for fraction in [0.1, 0.3, 0.5, 0.75, 0.8, 1.0] {
+            let cfg = ForestsConfig {
+                search_records: 0,
+                feature_selection: FeatureSelection::ErrorRanked,
+                feature_fraction: fraction,
+                ..Default::default()
+            };
+            let set = build_search_set(&cfg, &world.bins, &res, world.tmp.path(), 0, 1).unwrap();
+            let label = format!("ranked{fraction}");
+            set_transcript(&mut t, &label, &set);
+            if let Some(mse) = best_stump_graft(
+                &mut t,
+                &label,
+                &world,
+                &set,
+                &world.bins,
+                &cfg.search_controls(),
+                &base,
+                None,
+            ) {
+                assert!(mse.is_finite());
+                grafts += 1;
+            }
+            // A missing directory lists as empty, so this builds an empty set
+            // (every score ties at zero) rather than failing.
+            let empty = build_search_set(&cfg, &world.bins, &res, missing, 0, 1);
+            t.debug(&format!("{label}.missing"), &empty.as_ref().err());
+            let empty = empty.expect("a missing corpus directory lists as empty");
+            set_transcript(&mut t, &format!("{label}.missing"), &empty);
+        }
+        assert!(grafts >= 4, "positive control: {grafts} grafts");
+        t.0
+    }
+
+    /// Hidden columns: the best stump on the extended set, grafted and scored,
+    /// and the failure on a missing corpus.
+    fn hidden_downstream_transcript(missing: &Path) -> String {
+        let mut seed = 139u64;
+        let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..1500)
+            .map(|_| {
+                let x: Vec<f32> = (0..3).map(|_| (lcg(&mut seed) + 1.0) / 2.0).collect();
+                let y = x[0] + if x[1] + x[2] > 1.0 { 0.5 } else { 0.0 };
+                (x, vec![y])
+            })
+            .collect();
+        let world = World::new(&recs, 3, 1, 32);
+        let cfg = ForestsConfig {
+            search_records: 0,
+            min_leaf_records: 20.0,
+            ..Default::default()
+        };
+        let creature = small_mlp(3);
+        let res = world.residuals(&creature);
+        let mut t = Transcript::default();
+        let mut grafts = 0;
+        for max in [0usize, 1, 2, 1000] {
+            let mut set =
+                build_search_set(&cfg, &world.bins, &res, world.tmp.path(), 0, 1).unwrap();
+            let mut extended = world.bins.clone();
+            let columns = crate::hidden::append_hidden_columns(
+                &mut set,
+                &mut extended,
+                &creature,
+                0,
+                world.tmp.path(),
+                512,
+                max,
+                32,
+            )
+            .unwrap();
+            let label = format!("max{max}");
+            t.debug(&format!("{label}.columns"), &columns);
+            set_transcript(&mut t, &label, &set);
+            if let Some(mse) = best_stump_graft(
+                &mut t,
+                &label,
+                &world,
+                &set,
+                &extended,
+                &cfg.search_controls(),
+                &creature,
+                Some(&columns),
+            ) {
+                assert!(mse.is_finite());
+                grafts += 1;
+            }
+            let mut set2 =
+                build_search_set(&cfg, &world.bins, &res, world.tmp.path(), 0, 1).unwrap();
+            let mut extended2 = world.bins.clone();
+            let failed = crate::hidden::append_hidden_columns(
+                &mut set2,
+                &mut extended2,
+                &creature,
+                0,
+                missing,
+                512,
+                max,
+                32,
+            );
+            // `max == 0` returns before reading the corpus.
+            assert_eq!(failed.is_err(), max > 0, "positive control");
+            t.debug(&format!("{label}.missing"), &failed);
+        }
+        assert!(grafts >= 3, "positive control: {grafts} grafts");
+        t.0
+    }
+
+    /// Oblique candidates grafted onto the identity creature, on rows whose
+    /// target puts identity's residual at the sample's. `search_oblique`
+    /// returns no `Result`, so there is no error path.
+    fn oblique_downstream_transcript() -> String {
+        let mut seed = 14u64;
+        let (mut values, mut residual) = (Vec::new(), Vec::new());
+        let mut recs: Vec<(Vec<f32>, Vec<f32>)> = Vec::new();
+        for _ in 0..1200 {
+            let x: Vec<f32> = (0..4).map(|_| lcg(&mut seed)).collect();
+            let r = if x[0] + x[1] > 0.0 { 0.5 } else { -0.5 } + 0.05 * x[2];
+            // Identity outputs `input-0`, so its residual is `target - x0`.
+            recs.push((x.clone(), vec![x[0] + r]));
+            residual.push(r);
+            values.extend(x);
+        }
+        let sample = RawSample {
+            features: vec![0, 1, 2, 3],
+            values,
+            residual,
+            weight: vec![1.0; 1200],
+        };
+        let world = World::new(&recs, 4, 1, 16);
+        let base = identity_creature(4, 1);
+        let mut t = Transcript::default();
+        let mut grafts = 0;
+        for seed in [1u64, 2] {
+            for count in [0usize, 1, 3, 1000] {
+                let controls = ObliqueControls {
+                    stump: SearchControls {
+                        min_leaf_records: 20.0,
+                        ..Default::default()
+                    },
+                    count,
+                    random_combos: 12,
+                    jitter_rounds: 2,
+                    max_terms: 3,
+                    factor: 0.05,
+                };
+                let mut rng = StdRng::seed_from_u64(seed);
+                let found = search_oblique(&sample, &[1.0; 4], &controls, Some(0), &mut rng);
+                t.debug(&format!("s{seed}.c{count}.candidates"), &found);
+                let mut mses = Vec::new();
+                for c in &found {
+                    let patch = Patch::new(0, c.root.clone(), Provenance::default());
+                    let grafted = graft_patch(&base, &patch).unwrap().creature;
+                    mses.push(world.mse(&grafted));
+                    grafts += 1;
+                }
+                assert!(mses.iter().all(|m| m.is_finite()));
+                t.f64s(&format!("s{seed}.c{count}.mse"), &mses);
+            }
+        }
+        assert!(grafts > 10, "positive control: {grafts} grafts");
+        t.0
+    }
+
+    /// Refinements grafted under their leaves and scored, and the failure on a
+    /// missing corpus.
+    fn refine_downstream_transcript(missing_training_dir: &Path) -> String {
+        let mut seed = 140u64;
+        let recs: Vec<(Vec<f32>, Vec<f32>)> = (0..4000)
+            .map(|_| {
+                let x: Vec<f32> = (0..4).map(|_| (lcg(&mut seed) + 1.0) / 2.0).collect();
+                let y = if x[3] > 0.5 { 0.6 } else { -0.4 } + if x[1] > 0.3 { 0.2 } else { 0.0 };
+                (x, vec![y])
+            })
+            .collect();
+        let world = World::new(&recs, 4, 1, 16);
+        let cfg = ForestsConfig {
+            search_records: 0,
+            min_leaf_records: 20.0,
+            ..Default::default()
+        };
+        let planted = graft_patch(
+            &identity_creature(4, 1),
+            &Patch::new(0, depth2(), Provenance::default()),
+        )
+        .unwrap()
+        .creature;
+        let res = world.residuals(&planted);
+        let set = build_search_set(&cfg, &world.bins, &res, world.tmp.path(), 0, 1).unwrap();
+        let view = ForestView::read(&planted, 0).unwrap();
+        let mut t = Transcript::default();
+        let mut grafts = 0;
+        for leaves in [0usize, 1, 2, 1000] {
+            let controls = RefineControls {
+                leaves,
+                max_total_depth: 6,
+                max_depth: 3,
+                stump: cfg.search_controls(),
+                growth: cfg.growth,
+                threads: 1,
+            };
+            let out = search_refinements(
+                &view,
+                &set,
+                &world.bins,
+                world.tmp.path(),
+                1,
+                512,
+                &controls,
+            )
+            .unwrap();
+            t.debug(&format!("leaves{leaves}.outcome"), &out);
+            let mut mses = Vec::new();
+            for d in &out.discoveries {
+                let parent = d.parent.clone().expect("a refinement has a parent leaf");
+                let patch = Patch::refinement(0, parent, d.root.clone(), Provenance::default());
+                let grafted = graft_patch(&planted, &patch).unwrap().creature;
+                mses.push(world.mse(&grafted));
+                grafts += 1;
+            }
+            assert!(mses.iter().all(|m| m.is_finite()));
+            t.f64s(&format!("leaves{leaves}.mse"), &mses);
+            let failed = search_refinements(
+                &view,
+                &set,
+                &world.bins,
+                missing_training_dir,
+                1,
+                512,
+                &controls,
+            );
+            assert_eq!(failed.is_err(), leaves > 0, "positive control");
+            t.debug(&format!("leaves{leaves}.missing"), &failed);
+        }
+        assert!(grafts >= 3, "positive control: {grafts} grafts");
+        t.0
+    }
+
+    /// Issue #190 — compare the complete downstream transcripts with the
+    /// frozen pre-change rankings, on the same host. A hash captured on
+    /// another architecture is not an oracle for grafted floating-point
+    /// scores. Compare the actual score bits, patches and error strings.
+    #[test]
+    fn downstream_scores_and_errors_match_the_pre_issue_190_reference() {
+        // Use one guaranteed absent path for both runs, including any error
+        // text that might mention the path.
+        let temp = tempfile::tempdir().unwrap();
+        let missing = temp.path().join("missing");
+        let transcripts = || {
+            [
+                ("features", features_downstream_transcript(&missing)),
+                ("hidden", hidden_downstream_transcript(&missing)),
+                ("oblique", oblique_downstream_transcript()),
+                ("refine", refine_downstream_transcript(&missing)),
+            ]
+        };
+        let got = transcripts();
+        // Restore the thread-local mode even if a reference assertion panics.
+        struct ResetReference;
+        impl Drop for ResetReference {
+            fn drop(&mut self) {
+                super::REFERENCE_RANKING.set(false);
+            }
+        }
+        let want = {
+            assert!(!super::REFERENCE_RANKING.replace(true));
+            let _reset = ResetReference;
+            transcripts()
+        };
+        for ((name, live), (want_name, reference)) in got.iter().zip(want) {
+            assert_eq!(*name, want_name);
+            assert_eq!(live, &reference, "{name}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -685,9 +1025,9 @@ mod differential {
             let uuid: Vec<&str> = names.iter().map(String::as_str).collect();
             let ranked: Vec<usize> = (0..len).filter(|_| g.below(4) != 0).collect();
             let mut want = ranked.clone();
-            reference::rank_leaves(&mut want, &spread, &uuid, leaves);
+            reference::rank_leaves(&mut want, leaves, |x| spread[x], |x| uuid[x]);
             let mut got = ranked.clone();
-            crate::refine::rank_leaves(&mut got, &spread, &uuid, leaves);
+            crate::refine::rank_leaves(&mut got, leaves, |x| spread[x], |x| uuid[x]);
             assert_eq!(got, want, "len {len} kind {kind} leaves {leaves}");
             let mut order = ranked;
             order.sort_by(|&a, &b| {

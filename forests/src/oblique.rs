@@ -153,6 +153,10 @@ fn evaluate(
 /// keep their generation order.
 #[doc(hidden)]
 pub fn rank_by_gain(found: Vec<ObliqueCandidate>, k: usize) -> Vec<ObliqueCandidate> {
+    #[cfg(test)]
+    if crate::select::use_reference_ranking() {
+        return crate::select::reference::rank_by_gain(found, k);
+    }
     crate::select::top_k_stable_by(found, k, |a, b| b.gain.total_cmp(&a.gain))
 }
 

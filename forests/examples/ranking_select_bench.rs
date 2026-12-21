@@ -6,7 +6,9 @@
 //! `support/ranking_reference.rs` on synthetic fixed-seed inputs, across pool
 //! sizes and keep ratios, with tied scores throughout. Timings are indicative
 //! and nothing gates on them; the only hard failure is a live output that
-//! differs from the reference (floats compared as bits).
+//! differs from the reference (floats compared as bits). The leaf arms both
+//! compute each leaf's spread from per-leaf sums inside the comparator, as
+//! `search_refinements` does.
 //!
 //! Timing: each sample runs a batch of calls on inputs cloned before the timer
 //! starts, so clone cost is excluded for both arms; dropping each result is
@@ -337,27 +339,48 @@ fn hidden(cli: &Cli) {
     println!();
 }
 
+/// Per-leaf residual sums, as `LeafStats` keeps them.
+struct LeafStat {
+    weight: f64,
+    sum: f64,
+    sum_sq: f64,
+}
+
 fn leaves(cli: &Cli) {
     print_header("rank_leaves (leaf count n, cap leaves)");
     let mut rng = Lcg(0x5eed_5eed_0000_0001);
     for n in sizes(cli, &[4, 8, 64, 512, 4096]) {
-        let spread: Vec<f64> = (0..n).map(|_| rng.score()).collect();
+        let stats: Vec<LeafStat> = (0..n)
+            .map(|_| LeafStat {
+                weight: rng.score() * 8.0,
+                sum: rng.score(),
+                sum_sq: rng.score(),
+            })
+            .collect();
         let owned: Vec<String> = (0..n)
             .map(|_| format!("{:08x}", rng.next() % (n as u32 / 2 + 1)))
             .collect();
-        let uuid: Vec<&str> = owned.iter().map(String::as_str).collect();
         let ranked: Vec<usize> = (0..n).collect();
+        // `LeafStats::spread`, computed inline in both arms.
+        let spread = |x: usize| {
+            let s = &stats[x];
+            if s.weight <= 0.0 {
+                0.0
+            } else {
+                s.sum_sq - s.sum * s.sum / s.weight
+            }
+        };
         for cap in keeps(n, true) {
             row(
                 cli,
                 ("leaves", n, cap),
                 &ranked,
                 |mut r| {
-                    reference::rank_leaves(&mut r, &spread, &uuid, cap);
+                    reference::rank_leaves(&mut r, cap, spread, |x| owned[x].as_str());
                     r
                 },
                 |mut r| {
-                    rank_leaves(&mut r, &spread, &uuid, cap);
+                    rank_leaves(&mut r, cap, spread, |x| owned[x].as_str());
                     r
                 },
                 |a, b| a == b,

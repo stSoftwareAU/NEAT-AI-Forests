@@ -280,6 +280,10 @@ fn select_features(
 /// exceed `scored.len()`.
 #[doc(hidden)]
 pub fn error_ranked_selection(mut scored: Vec<(f64, usize)>, keep: usize) -> Vec<usize> {
+    #[cfg(test)]
+    if crate::select::use_reference_ranking() {
+        return crate::select::reference::error_ranked_selection(scored, keep);
+    }
     // Only the kept set matters (the result is in index order), so no prefix
     // sort is needed; the comparator ends in the index, so it is total.
     crate::select::keep_best_by(&mut scored, keep, |a, b| {

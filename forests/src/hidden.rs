@@ -315,6 +315,11 @@ pub fn rank_hidden_columns(
     eligible: &[(usize, String)],
     max: usize,
 ) {
+    #[cfg(test)]
+    if crate::select::use_reference_ranking() {
+        crate::select::reference::rank_hidden_columns(ranked, eligible, max);
+        return;
+    }
     // The input arrives in ascending eligible index `k`, so the trailing `k`
     // tiebreak reproduces the stable sort this replaced, and makes the order
     // total so unstable selection is deterministic.
