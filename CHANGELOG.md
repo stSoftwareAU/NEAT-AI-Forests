@@ -33,7 +33,8 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
   (NEAT-AI-core#1079).** `markdown-lint.yml` keeps its `markdownlint` job,
   triggers and draft gate but replaces its own checkout, Node setup and
   markdownlint-cli2 install with
-  `stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@Develop`, so the
+  `stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint`, pinned to a core
+  commit SHA as the organisation requires for every action, so the
   whole family runs one pinned markdownlint-cli2 (now 0.23.3, was 0.22.1) on
   an exact patched Node. The globs and rules still come from this
   repository's `.markdownlint-cli2.yaml`. The automatic release-pin move takes
