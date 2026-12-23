@@ -188,4 +188,20 @@
 # `select::tests::ranked_outputs_match_the_pre_issue_190_digest`, whose
 # `hidden` digest fails the same way on v0.45.1 on the verifying host (x86_64
 # with AVX-512) and passes in CI.
-0.46.13
+#
+# 0.46.13 -> 0.47.11 (NEAT-AI-core#1079, PR #200): the automatic release-pin
+# move took `forests/Cargo.toml` and `Cargo.lock` to neat-core v0.47.11 (with
+# Rebase v0.1.31, which carries the same core, so the pin hold has nothing to
+# hold), which trips this gate on the 0.47 minor. The 0.47.0 boundary is core
+# #1042 (Issue #1038): `CreatureError` gains `DuplicateNeuronUuid` and
+# `compile_creature` refuses a listed neuron uuid that repeats an earlier one
+# or an input wire. Forests never names `CreatureError` (it maps compile errors
+# through `.to_string()`), and a graft names each new neuron with a fresh uuid
+# and refuses a collision (`GraftError::UuidCollision`), so no source change is
+# needed. Verified against the pinned v0.47.11 with
+# `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
+# and `cargo test --workspace --all-features --locked --no-fail-fast`; every
+# test passes except `select::tests::ranked_outputs_match_the_pre_issue_190_digest`,
+# the host-specific `hidden` digest noted under 0.46.13 above (x86_64 with
+# AVX-512), which passes in CI.
+0.47.11

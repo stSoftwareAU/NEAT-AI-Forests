@@ -29,6 +29,19 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **The Markdown lint calls NEAT-AI-core's shared action
+  (NEAT-AI-core#1079).** `markdown-lint.yml` keeps its `markdownlint` job,
+  triggers and draft gate but replaces its own checkout, Node setup and
+  markdownlint-cli2 install with
+  `stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint`, pinned to a core
+  commit SHA as the organisation requires for every action, so the
+  whole family runs one pinned markdownlint-cli2 (now 0.23.3, was 0.22.1) on
+  an exact patched Node. The globs and rules still come from this
+  repository's `.markdownlint-cli2.yaml`. The automatic release-pin move takes
+  the pins to neat-core v0.47.11 and Rebase v0.1.31 here; the 0.47 boundary
+  (`CreatureError::DuplicateNeuronUuid`) needs no source change and is
+  acknowledged in `neat-core.expected-version`.
+
 - **Residual statistics select instead of sorting every record (Issue #188).**
   `residuals::stats_for` no longer sorts every finite |residual|. It orders
   only the retained prefix of `max(32, records / 100)` records, which is
