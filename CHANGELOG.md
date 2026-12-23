@@ -29,6 +29,13 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **Dependabot moves the Markdown lint pin to each core release
+  (NEAT-AI-core#1081).** The new `.github/dependabot.yml` runs the
+  `github-actions` updater weekly, allowed only NEAT-AI-core, with a seven-day
+  cooldown. The pin's trailing comment now names the core release the SHA is
+  (`v0.47.15`), so Dependabot rewrites the SHA and the comment together
+  instead of someone editing them by hand.
+
 - **The Markdown lint calls NEAT-AI-core's shared action
   (NEAT-AI-core#1079).** `markdown-lint.yml` keeps its `markdownlint` job,
   triggers and draft gate but replaces its own checkout, Node setup and
