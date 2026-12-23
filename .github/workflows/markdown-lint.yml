@@ -9,13 +9,15 @@ name: Markdown Lint
 #   * Workflow-sync tooling looks for `markdown-lint.yml` by filename; the
 #     dedicated file keeps the gate discoverable independent of `ci.yml`.
 #
-# Action pinning policy (Issues #24 and #100, mirrored by
-# `scripts/check-workflow-action-versions.sh`): every `uses:` reference
-# is pinned to a 40-character commit SHA with a trailing `# <version>`
-# comment so a re-tagged or compromised upstream cannot silently re-execute
-# under this workflow's privileges.
-#   * actions/checkout — SHA-pinned to v5 (Node 24).
-#   * actions/setup-node — SHA-pinned to v6 (Node 24).
+# One family lint (NEAT-AI-core#1079): the checkout, the Node pin and the
+# pinned markdownlint-cli2 install live in NEAT-AI-core's composite action
+# `.github/actions/markdown-lint`, which every NEAT-AI repository calls from
+# its own job, so the job key and its required status check stay this
+# repository's. The globs and rules still come from this repository's own
+# `.markdownlint-cli2.yaml`. The action is followed at `@Develop` rather than a
+# commit SHA so that a bump (markdownlint-cli2, a pinned action, the Node pin)
+# is one change in core; core's Develop is protected by review. Inside the
+# action every third-party `uses:` stays SHA-pinned (Issues #24 and #100).
 
 on:
   # Issue #371: this is a lint/checker workflow, so it gates the pull request
@@ -47,22 +49,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout code
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
-        with:
-          # This job only reads the tree to lint markdown and never pushes back
-          # or fetches a private submodule, so the workflow GITHUB_TOKEN must not
-          # be written to .git/config where a later step could read it
-          # (Issue #384).
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e  # v6
-        with:
-          node-version: "lts/*"
-
-      - name: Install markdownlint-cli2
-        run: npm install -g markdownlint-cli2@0.22.1  # pinned (Issue #36)
-
-      - name: Run markdownlint-cli2
-        run: markdownlint-cli2
+      # Checks this repository out without persisted credentials (Issue #384),
+      # sets up an exact patched Node and runs the pinned markdownlint-cli2.
+      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/markdown-lint@Develop
