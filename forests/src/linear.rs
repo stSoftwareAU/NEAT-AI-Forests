@@ -418,6 +418,7 @@ impl LinearStump {
                         ),
                         format!("constant-gain={:.6e}", self.constant_gain),
                     ],
+                    leaf_prior: 0.0,
                     parent: None,
                 });
             }

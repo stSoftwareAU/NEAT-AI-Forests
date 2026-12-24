@@ -19,6 +19,12 @@
 # acceptances and gain, and the accepted patches whose conditions were made
 # at that factor (each patch's own, so a replay counts at its origin's).
 #
+# Then, for journals whose run header records the leaf-shrinkage experiment
+# (Issue #202), a per-prior-strength table: the runs drawn at each K (0 is the
+# control), their acceptances and gain, the candidates with leaves the run
+# shrank and the ones accepted, and the accepted patches fitted at that K
+# whichever run made them (so a replay counts at its origin's).
+#
 # FORESTS_BIN overrides the binary (tests point it at a stub).
 set -euo pipefail
 
@@ -75,7 +81,7 @@ for path in sys.argv[1:]:
     for item in filter(None, (r.get("arms") or "").split(",")):
         name, _, rest = item.partition("=")
         value, _, source = rest.partition(":")
-        arms[name] = (int(value), source)
+        arms[name] = (float(value), source)
     if arms:
         runs.append((r, arms))
 
@@ -105,6 +111,26 @@ if quantised:
         patches = sum(1 for r in reports for g in r.get("accepted", [])
                       if g.get("quantiseFactor") == f)
         print("%-8g %6d %8d %14s %14s %8d" % (f, n, acc, per_hour, per_call, patches))
+
+shrunk = [r for r in reports if r.get("leafShrinkage")]
+if shrunk:
+    print()
+    print("per-prior-strength (drawn runs, 0 = control; patches by their own K, Issue #202)")
+    print("%-8s %6s %8s %14s %14s %12s %10s %8s" % (
+        "K", "runs", "accepts", "Δ/wall-hour", "Δ/full-call", "contributed", "own-wins", "patches"))
+    own = [g["leafPriorStrength"] for r in reports for g in r.get("accepted", [])
+           if g.get("leafPriorStrength") is not None]
+    for k in sorted({r["leafShrinkage"]["priorStrength"] for r in shrunk} | set(own)):
+        rs = [r for r in shrunk
+              if r["leafShrinkage"]["priorStrength"] == k
+              and r["leafShrinkage"]["modeSource"] == "drawn"]
+        n, acc, per_hour, per_call = cell(rs)
+        outcomes = [r.get("leafShrinkageOutcome") or {} for r in rs]
+        print("%-8g %6d %8d %14s %14s %12d %10d %8d" % (
+            k, n, acc, per_hour, per_call,
+            sum(o.get("contributed", 0) for o in outcomes),
+            sum(o.get("verifiedWins", 0) for o in outcomes),
+            own.count(k)))
 
 if not runs:
     sys.exit(0)

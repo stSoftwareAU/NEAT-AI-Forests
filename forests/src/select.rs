@@ -437,7 +437,11 @@ mod tests {
                 &(out.trees, out.leaves, out.searched),
             );
             for (i, d) in out.discoveries.iter().enumerate() {
-                t.debug(&format!("leaves{leaves}.d{i}"), d);
+                // `leaf_prior` is newer than the digest (Issue #202): the
+                // control's zero is asserted, then left out of the text.
+                assert_eq!(d.leaf_prior, 0.0);
+                let text = format!("{d:?}").replace(" leaf_prior: 0.0,", "");
+                t.0.push_str(&format!("leaves{leaves}.d{i}={text}\n"));
                 t.f64s(&format!("leaves{leaves}.d{i}"), &[d.gain]);
             }
         }

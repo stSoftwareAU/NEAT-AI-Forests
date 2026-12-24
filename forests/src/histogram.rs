@@ -372,6 +372,9 @@ pub struct SearchControls {
     pub top_k: usize,
     /// Diversity cap: at most this many stumps per feature (0 = unlimited).
     pub max_per_feature: usize,
+    /// Prior strength `K` of the leaf estimate, in the same (weighted) units
+    /// as the counts; 0 fits plain residual means (Issue #202).
+    pub leaf_prior: f64,
 }
 
 impl Default for SearchControls {
@@ -383,6 +386,7 @@ impl Default for SearchControls {
             kinds: StumpKind::ALL.to_vec(),
             top_k: 32,
             max_per_feature: 0,
+            leaf_prior: 0.0,
         }
     }
 }
@@ -417,11 +421,20 @@ pub struct StumpCandidate {
     pub backend: String,
 }
 
-fn clamp_correction(s: f64, n: f64, max_abs: f64) -> (f64, f64) {
+/// The correction of a constant leaf holding `n` (weighted) records whose
+/// residuals sum to `s`, and the SSE reduction it buys.
+///
+/// The correction is the posterior mean `s / (n + prior)` under a zero-centred
+/// normal prior worth `prior` records (Issue #202, [`crate::shrinkage`]),
+/// clamped to `±max_abs`; `prior = 0` is the plain mean. The gain is the
+/// training SSE reduction at the correction actually applied, `2cs − nc²`.
+/// Every constant-leaf search uses this one estimator.
+#[inline]
+pub fn leaf_estimate(s: f64, n: f64, prior: f64, max_abs: f64) -> (f64, f64) {
     if n <= 0.0 {
         return (0.0, 0.0);
     }
-    let c = (s / n).clamp(-max_abs, max_abs);
+    let c = (s / (n + prior)).clamp(-max_abs, max_abs);
     (c, 2.0 * c * s - n * c * c)
 }
 
@@ -437,8 +450,8 @@ fn evaluate_split(
     if nl <= 0.0 || nr <= 0.0 {
         return None;
     }
-    let (cl, gl) = clamp_correction(sl, nl, controls.max_correction);
-    let (cr, gr) = clamp_correction(sr, nr, controls.max_correction);
+    let (cl, gl) = leaf_estimate(sl, nl, controls.leaf_prior, controls.max_correction);
+    let (cr, gr) = leaf_estimate(sr, nr, controls.leaf_prior, controls.max_correction);
     let (left, right, gain, affected) = kind.combine((cl, gl, nl), (cr, gr, nr));
     let ok = kind.meets_min_records(nl, nr, controls.min_leaf_records);
     if !ok || !gain.is_finite() || gain < controls.min_gain || gain <= 0.0 {
@@ -592,6 +605,112 @@ pub(crate) mod reference;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #202 — the shared leaf estimate, against hand-worked numbers.
+    #[test]
+    fn the_leaf_estimate_shrinks_by_support_and_reports_the_applied_gain() {
+        // S = 5 over n = 10: mean 0.5; with K = 10, c = 5/20 = 0.25 and the
+        // gain is 2·0.25·5 − 10·0.25² = 1.875 (the plain mean's is 2.5).
+        assert_eq!(leaf_estimate(5.0, 10.0, 0.0, 1.0), (0.5, 2.5));
+        assert_eq!(leaf_estimate(5.0, 10.0, 10.0, 1.0), (0.25, 1.875));
+        // The clamp comes after the prior, and the gain is the clamped one's.
+        assert_eq!(leaf_estimate(5.0, 10.0, 10.0, 0.1), (0.1, 0.9));
+        // Symmetric in the residual's sign.
+        for k in [0.0, 1.0, 100.0] {
+            let (c, g) = leaf_estimate(5.0, 10.0, k, 1.0);
+            assert_eq!(leaf_estimate(-5.0, 10.0, k, 1.0), (-c, g));
+        }
+        // Residuals that cancel, and an empty leaf, are left alone.
+        assert_eq!(leaf_estimate(0.0, 10.0, 100.0, 1.0), (0.0, 0.0));
+        assert_eq!(leaf_estimate(0.0, 0.0, 100.0, 1.0), (0.0, 0.0));
+        // One record is almost ignored, a million barely move.
+        assert!((leaf_estimate(1.0, 1.0, 100.0, 1.0).0 - 1.0 / 101.0).abs() < 1e-15);
+        assert!((leaf_estimate(1e6 * 0.5, 1e6, 100.0, 1.0).0 - 0.5).abs() < 1e-4);
+    }
+
+    /// Issue #202 — more prior never grows a leaf or its gain, more records
+    /// at the same mean never shrink it, and `K = 0` is the old formula to
+    /// the last bit.
+    #[test]
+    fn the_leaf_estimate_is_monotonic_and_zero_prior_is_the_plain_mean() {
+        for n in [1.0, 3.0, 50.0, 7e5] {
+            for mean in [-0.9f64, -0.013, 0.2, 3.0] {
+                let s = mean * n;
+                let old = {
+                    let c = (s / n).clamp(-1.0, 1.0);
+                    (c, 2.0 * c * s - n * c * c)
+                };
+                let zero = leaf_estimate(s, n, 0.0, 1.0);
+                assert_eq!(
+                    (zero.0.to_bits(), zero.1.to_bits()),
+                    (old.0.to_bits(), old.1.to_bits())
+                );
+                let mut last = zero;
+                for k in [1.0, 10.0, 100.0, 1000.0, 1e9] {
+                    let next = leaf_estimate(s, n, k, 1.0);
+                    assert!(next.0.abs() <= last.0.abs() && next.1 <= last.1 && next.1 > 0.0);
+                    assert!(leaf_estimate(2.0 * s, 2.0 * n, k, 1.0).0.abs() >= next.0.abs());
+                    last = next;
+                }
+            }
+        }
+    }
+
+    /// Issue #202 — a rare split on noise outranks a well-supported one under
+    /// plain means and loses to it under the prior; the prior does not move
+    /// the minimum support.
+    #[test]
+    fn a_rare_noisy_split_loses_to_repeatable_evidence_under_the_prior() {
+        // 10,000 records. Feature 0 isolates 20 whose residuals average 0.7;
+        // feature 1 splits the rest evenly at ±0.03.
+        let n = 10_000usize;
+        let mut bins = Vec::with_capacity(2 * n);
+        let mut residual = Vec::with_capacity(n);
+        for r in 0..n {
+            let rare = r % 500 == 0;
+            // The rare records fall evenly on both halves.
+            let half = if rare { r / 500 } else { r / 2 } % 2 == 0;
+            bins.extend([u8::from(rare), u8::from(half)]);
+            residual.push(if rare {
+                0.7
+            } else if half {
+                0.03
+            } else {
+                -0.03
+            });
+        }
+        let source = MemorySource {
+            chunks: vec![BinnedChunk {
+                records: n,
+                features: 2,
+                bins,
+                residual,
+                weight: None,
+                first_index: 0,
+            }],
+            label: "rare".into(),
+        };
+        let hist = HistogramSet::from_source(&source, &[2, 2]).unwrap();
+        let best = |k: f64, min: f64| {
+            search_stumps(
+                &hist,
+                &|_, _| Some(0.5),
+                &SearchControls {
+                    min_leaf_records: min,
+                    leaf_prior: k,
+                    ..Default::default()
+                },
+                "cpu",
+            )[0]
+            .clone()
+        };
+        // Plain means: 20·0.7² = 9.8 beats about 10,000·0.03² = 9.
+        assert_eq!(best(0.0, 10.0).feature, 0);
+        let shrunk = best(100.0, 10.0);
+        assert_eq!(shrunk.feature, 1, "the supported split ranks first");
+        assert!(shrunk.right_correction > 0.02, "and is hardly shrunk");
+        assert_eq!(best(0.0, 50.0).feature, 1, "the support gate is separate");
+    }
 
     /// Issue #115 — one place combines per-side fits for every kind: the
     /// uncorrected side is a zero leaf and adds no gain or records.

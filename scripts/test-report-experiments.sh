@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Hermetic tests for scripts/report-experiments.sh's per-arm table (Issue #147)
-# and per-factor table (Issue #177).
+# per-factor table (Issue #177) and per-prior-strength table (Issue #202).
 #
 # The `report` subcommand is replaced through FORESTS_BIN by a stub that prints
 # a prepared report for each journal, so no case needs cargo or a real run.
@@ -99,5 +99,43 @@ assert_eq "factor 0.01" "1 1 4.000e-03 2.000e-04 2" "$(frow 0.01 | tr -s ' ')"
 
 echo "Test 7: no factor at all prints no per-factor table"
 assert_eq "no factor table" "0" "$(printf '%s\n' "${out}" | grep -c '^per-factor' || true)"
+
+echo "Test 8: runs and accepted patches grouped by leaf prior strength"
+# name, K, mode source, acceptances, gain, full calls, contributed, own wins,
+# accepted patches' own K (space separated, "-" for an unshrunken patch).
+shrunk() {
+  local name="$1" k="$2" source="$3" acc="$4" gain="$5" calls="$6" accepted="" p
+  for p in $9; do
+    [[ "${p}" == "-" ]] && p="null"
+    accepted+="${accepted:+,}{\"iteration\":1,\"id\":\"x\",\"strategy\":\"histogram-stump\",\"leafPriorStrength\":${p}}"
+  done
+  : >"${WORK_DIR}/${name}.jsonl"
+  cat >"${WORK_DIR}/${name}.fixture.json" <<JSON
+{"iterations":3,"acceptances":${acc},"cumulativeImprovement":${gain},
+ "improvementPerWallHour":null,"wallMs":${H},"candidatesFullScored":${calls},
+ "accepted":[${accepted}],"stopReason":"timeout",
+ "arms":"leaf-shrinkage=${k}:${source},refine-leaves=8:drawn",
+ "leafShrinkage":{"priorStrength":${k},"modeSource":"${source}"},
+ "leafShrinkageOutcome":{"enabled":true,"contributed":$7,"verifiedWins":$8}}
+JSON
+}
+# The control accepted a replay fitted elsewhere at 100: that is no win of its own.
+shrunk s1 0.0 drawn 2 0.002 10 0 0 "- 100.0"
+shrunk s2 100.0 drawn 1 0.004 20 7 1 "100.0"
+shrunk s3 100.0 drawn 0 0.0 20 5 0 ""
+# A strength someone set is not compared, but its patch still counts at its own.
+shrunk s4 2.5 set 1 0.5 10 9 1 "2.5"
+out_s="$(FORESTS_BIN="${STUB}" "${REPORT}" "${WORK_DIR}"/{s1,s2,s3,s4,d}.jsonl)"
+krow() { printf '%s\n' "${out_s}" | awk -v k="$1" '
+  /^per-prior-strength/ { t = 1; next }
+  t && $1 == k { $1 = ""; sub(/^ +/, ""); print; exit }'; }
+assert_eq "control" "1 2 2.000e-03 2.000e-04 0 0 0" "$(krow 0 | tr -s ' ')"
+assert_eq "K = 100" "2 1 2.000e-03 1.000e-04 12 1 2" "$(krow 100 | tr -s ' ')"
+assert_eq "K = 2.5 (set)" "0 0 n/a n/a 0 0 1" "$(krow 2.5 | tr -s ' ')"
+assert_eq "a fractional arm does not break the per-arm table" "1" \
+  "$(printf '%s\n' "${out_s}" | grep -c '^per-arm')"
+
+echo "Test 9: no experiment at all prints no per-prior-strength table"
+assert_eq "no strength table" "0" "$(printf '%s\n' "${out}" | grep -c '^per-prior-strength' || true)"
 
 report_summary

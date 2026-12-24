@@ -640,6 +640,68 @@ fn external_arguments_cannot_turn_full_verification_into_a_different_protocol() 
     assert!(valid["baseline"].error > 0.0);
 }
 
+/// Issue #202 — the command line end to end: a shrunken winner is attributed in
+/// `best.json`, the tag, the journal and the report, and a run that accepts
+/// nothing still leaves its record.
+#[test]
+fn cli_records_leaf_shrinkage_for_a_win_and_for_a_rejected_run() {
+    let bin = require_scorer!();
+    let tmp = tempfile::tempdir().unwrap();
+    let (creature, train) = fixture(tmp.path(), 517);
+    for (name, min_improvement, accepted) in [("won", "0.000001", true), ("lost", "10", false)] {
+        let out_dir = tmp.path().join(name);
+        let result = Command::new(env!("CARGO_BIN_EXE_neat_ai_forests"))
+            .arg(&creature)
+            .arg(&train)
+            .arg("--scorer")
+            .arg(&bin)
+            .arg("--output-dir")
+            .arg(&out_dir)
+            .args([
+                "--scorer-arg=--gpu=off",
+                "--max-iterations=1",
+                "--seed=11",
+                "--min-leaf-records=10",
+                "--no-random-arms",
+                "--leaf-shrinkage=bayes",
+                "--leaf-prior-strength=25",
+                "--min-improvement",
+                min_improvement,
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{name}: {stderr}");
+        let journal = out_dir.join("experiments.jsonl");
+        let out = Command::new(env!("CARGO_BIN_EXE_neat_ai_forests"))
+            .arg("report")
+            .arg(&journal)
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let settings = &report["leafShrinkage"];
+        assert_eq!(settings["priorStrength"], 25.0, "{name}: {report}");
+        assert_eq!(settings["modeSource"], "set");
+        let outcome = &report["leafShrinkageOutcome"];
+        assert_eq!(outcome["enabled"], true);
+        assert!(outcome["contributed"].as_u64().unwrap() > 0, "{outcome}");
+        assert!(outcome["evaluated"].as_u64().unwrap() > 0, "{outcome}");
+        assert_eq!(outcome["verifiedWins"], u64::from(accepted));
+        assert_eq!(report["acceptances"], u64::from(accepted));
+        if accepted {
+            assert_eq!(report["accepted"][0]["leafPriorStrength"], 25.0);
+            let best = std::fs::read_to_string(out_dir.join("best.json")).unwrap();
+            let run = settings["runId"].as_str().unwrap();
+            assert!(best.contains("leaf-shrinkage=25:set"), "arms tag");
+            assert!(
+                best.contains(&format!("bayes K=25 run={run}")),
+                "neuron tag"
+            );
+        }
+    }
+}
+
 #[test]
 fn cli_selects_exact_ranking_for_evolution_and_import_and_keeps_the_legacy_default() {
     let bin = require_scorer!();

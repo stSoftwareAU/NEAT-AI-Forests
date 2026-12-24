@@ -23,6 +23,7 @@ fn summary_only(path: &std::path::Path) {
         final_score: 1.0,
         wall_ms: 1000,
         final_checksum: "x".into(),
+        leaf_shrinkage: None,
     });
     append_journal_line(path, &line).unwrap();
 }

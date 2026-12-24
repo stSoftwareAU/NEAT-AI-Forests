@@ -248,7 +248,9 @@ experiment back on the table.
 | `--linear-leaf-conditions` | drawn (#147) | conditions in the linear-leaf pool per iteration: each side of the split gets an intercept and a slope on its best second input, so a signal whose slope flips sign between regimes can be found (#138); cannot be combined with `--enhancements` |
 | `--hidden-features` | drawn (#147) | hidden neurons upstream of the anchor offered to the search as extra split columns each iteration, ranked by the residual they explain (#139); cannot be combined with `--enhancements` |
 | `--refit-every` | drawn (#147) | refit every leaf on the creature in one ridge least-squares solve every N iterations on each output (counted per output), and on each output's first iteration after a corpus change (#137); cannot be combined with `--enhancements` |
-| `--no-random-arms` | off | leave the four family flags above off when unset, instead of drawing them at random from the seed (#147) |
+| `--leaf-shrinkage` | drawn (#202) | how constant residual leaves are fitted: `off` is the plain mean `S/n`, `bayes` the posterior mean `S/(n+K)`, which trusts rare leaves less (see `docs/strategies.md`) |
+| `--leaf-prior-strength` | drawn (#202) | `K` for `--leaf-shrinkage bayes`, in search records; `0` is the plain mean. Unset, one of `10`, `100`, `1000` is drawn per run (`100` with `--no-random-arms`). No effect while shrinkage is off |
+| `--no-random-arms` | off | leave the four family flags and `--leaf-shrinkage` off when unset, instead of drawing them at random from the seed (#147) |
 | `--quantise-factor` | drawn (#177) | quantise every new condition to this factor, in `(0, 1]`; unset, one of `0.01`, `0.025`, `0.05`, `0.1` is drawn per run from the seed. There is no unquantised setting (see `docs/strategies.md`) |
 | `--refit-records` | `20000` | search-set rows held in memory for the refit solve (0 = all) |
 | `--refit-steps` | `0.25,0.5,1.0` | step multipliers tried on the refit's least-squares step |
@@ -431,7 +433,7 @@ this, which is also what the fleet's check-in guard verifies before committing:
 |---|---|
 | creature-level `tags` | preserved in their original order; `score`, `error`, `forests`, `forests-detail`, `forests-arms` and `forests-quantise-factor` upserted |
 | per-neuron `tags` | preserved by neuron uuid, for every neuron the source carried |
-| neurons the graft appended | tagged `forests` / `forests-patch` with the run, iteration, patch and verified Δscore that created them; condition neurons also `forests-quantise-factor` with the factor they were made under (#177) |
+| neurons the graft appended | tagged `forests` / `forests-patch` with the run, iteration, patch and verified Δscore that created them; condition neurons also `forests-quantise-factor` with the factor they were made under (#177), and every neuron of a patch with shrunken leaves `forests-leaf-shrinkage` with the prior strength, run id and patch (#202) |
 | creature-level `uuid` | dropped — NEAT-AI derives it from content, and the content changed |
 | `memetic` | dropped — it describes fine-tuning of the structure the graft has just altered, and its keys resolve by runtime neuron id, which the constants a graft inserts shift |
 
@@ -458,13 +460,13 @@ run that accepted nothing and a negative delta is reported rather than hidden.
 
 ### Journal records
 
-- `runHeader` — timestamp, seed + source, version, incumbent checksum, corpus identity, bin-cache identity, cache state at start (whether the bin and residual caches already existed), the complete effective configuration.
+- `runHeader` — timestamp, seed + source, version, incumbent checksum, corpus identity, bin-cache identity, cache state at start (whether the bin and residual caches already existed), the complete effective configuration, and the leaf-shrinkage experiment as the run resolved it (`leafShrinkage`: mode, prior strength, where each came from, run id, inputs and budget, #202).
 - `baseline` — authoritative score/error, scorer identity, cost name, parity verdict (written at start and after every acceptance).
 - `experiment` — per iteration: search backend/set/records/features/strategies, timings, every candidate's patch + provenance, its **screen** score and its **full** score recorded separately, promotion/bypass flags, winner, improvement, acceptance, new incumbent checksum, screen false-positive/false-negative counts, scorer error or baseline veto, and `discarded` — every rejected candidate with the verbatim graft/validation reason.
 - Exact iterations additionally record `rankingMode`, `ranking` (baseline, candidate count, cohort size, hosted/fallback execution and reason, timing, diagnostic FP/FN), `verificationMs` and total `scoringMs`. Candidates carry `exactScore`, `exactDelta`, `exactRank`, `screenRank`, `screenPromoted` and `screenBypass` where measured. `fullScore` / `fullDelta` retain ordinary full-verification meanings; ranking-only candidates have neither. A diagnostic screen is marked `diagnosticOnly`. Older journals without these fields still read.
-- `summary` — stop reason, iterations, acceptances, opening/final score, wall time.
+- `summary` — stop reason, iterations, acceptances, opening/final score, wall time, and what shrunken leaves came to (`leafShrinkage`: enabled, contributed, evaluated, verified wins, replayed wins, #202).
 
-`neat_ai_forests report` folds the journal into the economics metrics: cumulative improvement, **improvement per wall-clock hour**, time to first acceptance, candidates per minute, search vs scorer time, screen false-positive/negative rates, and per-strategy / per-backend / per-depth winner counts and accepted gain. It also emits `rankComparisons` rows (exact rank versus hypothetical screen rank), `exactCandidatesPerIteration` (cohort candidates, or legacy full-scored candidates), separate ranking/verification times and a wall split. `verificationScorerMs` is included in `fullScorerMs`; do not add it twice. `scripts/report-experiments.sh` compares several journals side by side, groups runs by their randomly drawn family arms (`forests-arms`, #147), and groups runs and accepted patches by quantisation factor (#177).
+`neat_ai_forests report` folds the journal into the economics metrics: cumulative improvement, **improvement per wall-clock hour**, time to first acceptance, candidates per minute, search vs scorer time, screen false-positive/negative rates, and per-strategy / per-backend / per-depth winner counts and accepted gain. It also emits `rankComparisons` rows (exact rank versus hypothetical screen rank), `exactCandidatesPerIteration` (cohort candidates, or legacy full-scored candidates), separate ranking/verification times and a wall split. `verificationScorerMs` is included in `fullScorerMs`; do not add it twice. `scripts/report-experiments.sh` compares several journals side by side, groups runs by their randomly drawn family arms (`forests-arms`, #147), and groups runs and accepted patches by quantisation factor (#177) and by leaf prior strength (#202).
 
 `neat_ai_forests compare <control.jsonl> <treatment.jsonl>` reads two journals and applies the predeclared exact-ranking A/B rule (#136). It prints a JSON verdict: `pass` when the treatment's improvement per wall hour is at least 1.5× the control's, `miss` below that. It reports `invalid` when the arms are not a clean comparison (for example a missing run header or summary, a journal holding more than one run, a differing seed, source checksum, corpus identity or config key other than the ranking mode, the five cohort-width knobs and the four path keys (`creature`, `trainingData`, `outputDir`, `cacheDir`), a control whose five cohort-width knobs are not today's defaults, differing or unrecorded cache states at start (`cacheState`), arms whose run headers record the same resolved cache directory (`cacheDir`, else `trainingData`, resolved by each run itself) or none, a wrong ranking mode or an experiment that ran the other mode, or any scorer failure or baseline veto) and `unmeasurable` when the control's improvement per wall hour is zero, negative or absent, or the treatment's is absent. Those two write the reasons to stderr and exit non-zero. It runs nothing; it only reads journals.
 
@@ -887,6 +889,7 @@ NEAT-AI-Forests/
 │   │   ├── residuals.rs       # residual extraction + sidecar (#4)
 │   │   ├── run.rs             # the evolution loop (#10)
 │   │   ├── scorer.rs          # rust_scorer integration
+│   │   ├── shrinkage.rs       # support-aware leaf shrinkage: draw, run record, provenance (#202)
 │   │   ├── select.rs          # partial selection for ranking (#190) and residual quantiles (#188)
 │   │   ├── strategies.rs      # sampling / feature selection (#12)
 │   │   ├── tools.rs           # export-matrix / import-xgboost (#13)

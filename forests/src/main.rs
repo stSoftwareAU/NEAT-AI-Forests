@@ -149,7 +149,13 @@ struct Cli {
     /// Refit every leaf on the creature in one solve every N iterations on each output (counted per output), and on each output's first iteration after a corpus change (0 = off; Issue #137). Unset: drawn at random per run (Issue #147).
     #[arg(long)]
     refit_every: Option<u64>,
-    /// Leave every unset candidate-family flag (--refine-leaves, --refit-every, --hidden-features, --linear-leaf-conditions) off instead of drawing it at random from the seed (Issue #147).
+    /// How constant residual leaves are fitted: `off` is the plain mean S/n, `bayes` the posterior mean S/(n+K) under a prior worth K records (Issue #202). Unset: drawn off or bayes with equal probability per run.
+    #[arg(long, value_enum)]
+    leaf_shrinkage: Option<neat_ai_forests::shrinkage::LeafShrinkageMode>,
+    /// Prior strength K of --leaf-shrinkage bayes, in search records; 0 is the plain mean (Issue #202). Unset: one of 10, 100, 1000 drawn per run (100 with --no-random-arms). No effect while shrinkage is off.
+    #[arg(long)]
+    leaf_prior_strength: Option<f64>,
+    /// Leave every unset candidate-family flag (--refine-leaves, --refit-every, --hidden-features, --linear-leaf-conditions) and --leaf-shrinkage off instead of drawing it at random from the seed (Issue #147).
     #[arg(long)]
     no_random_arms: bool,
     /// Search-set rows held in memory for the refit solve (0 = all).
@@ -487,6 +493,13 @@ fn main() -> ExitCode {
         preserve_candidates: cli.preserve_candidates,
         max_consecutive_scorer_failures: cli.max_consecutive_scorer_failures,
         enhancements: cli.enhancements,
+        leaf_shrinkage: cli.leaf_shrinkage,
+        leaf_prior_strength: cli.leaf_prior_strength,
+        leaf_shrinkage_policy: if cli.no_random_arms {
+            neat_ai_forests::arms::ArmPolicy::Default
+        } else {
+            neat_ai_forests::arms::ArmPolicy::Draw
+        },
         arm_policy: {
             use neat_ai_forests::arms::{Arm, ArmPolicy};
             let policy = if cli.no_random_arms {

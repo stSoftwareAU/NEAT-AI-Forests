@@ -4,15 +4,17 @@
 //! as stumps. Child-region statistics are recomputed only for records that
 //! reach the branch (a per-record membership walk over the path), either
 //! level-wise (one pass per depth) or best-first (one pass per split).
-//! Leaf corrections are the clamped region mean; the reported gain is the
-//! total SSE reduction `Σ s²/n` over leaves — a proxy, never an acceptance
-//! metric.
+//! Leaf corrections are the clamped region mean, or its shrunken form under
+//! `--leaf-shrinkage` (Issue #202); the reported gain is the total SSE
+//! reduction over leaves at the correction applied — a proxy, never an
+//! acceptance metric.
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::GrowthPolicy;
 use crate::histogram::{
-    ChunkSource, HistogramSet, SearchControls, StumpCandidate, StumpKind, rank_order, search_stumps,
+    ChunkSource, HistogramSet, SearchControls, StumpCandidate, StumpKind, leaf_estimate,
+    rank_order, search_stumps,
 };
 use crate::patch::{Condition, Node};
 
@@ -82,12 +84,8 @@ fn reaches(path: &[PathStep], bins: &[u8]) -> bool {
         .all(|s| (usize::from(bins[s.feature]) > s.bin) == s.right)
 }
 
-fn leaf_correction(sum: f64, count: f64, max: f64) -> f32 {
-    if count <= 0.0 {
-        0.0
-    } else {
-        (sum / count).clamp(-max, max) as f32
-    }
+fn leaf_correction(sum: f64, count: f64, controls: &SearchControls) -> f32 {
+    leaf_estimate(sum, count, controls.leaf_prior, controls.max_correction).0 as f32
 }
 
 /// Accumulate the histograms of the named leaves in a single pass over the
@@ -348,11 +346,14 @@ fn grow_tree_with(
                         bin: c.bin,
                         right,
                     });
-                    let (count, sum) = if right {
-                        (c.right_records, c.right_correction as f64 * c.right_records)
+                    // The split reports each side's correction, not its sum;
+                    // undo the prior too, or the leaf is shrunk twice.
+                    let (count, correction) = if right {
+                        (c.right_records, c.right_correction)
                     } else {
-                        (c.left_records, c.left_correction as f64 * c.left_records)
+                        (c.left_records, c.left_correction)
                     };
+                    let sum = f64::from(correction) * (count + controls.stump.leaf_prior);
                     next.push(Leaf {
                         path,
                         count,
@@ -425,22 +426,26 @@ fn snapshot(
     controls: &TreeSearchControls,
     total: f64,
 ) -> TreeCandidate {
-    let max = controls.stump.max_correction;
     let leaf_paths: Vec<(Vec<PathStep>, f32)> = leaves
         .iter()
-        .map(|l| (l.path.clone(), leaf_correction(l.sum, l.count, max)))
+        .map(|l| {
+            (
+                l.path.clone(),
+                leaf_correction(l.sum, l.count, &controls.stump),
+            )
+        })
         .collect();
     let root = build_node(&leaf_paths, &[], thresholds, feature_map);
     let gain: f64 = leaves
         .iter()
         .map(|l| {
-            let c = f64::from(leaf_correction(l.sum, l.count, max));
+            let c = f64::from(leaf_correction(l.sum, l.count, &controls.stump));
             2.0 * c * l.sum - l.count * c * c
         })
         .sum();
     let affected: f64 = leaves
         .iter()
-        .filter(|l| leaf_correction(l.sum, l.count, max) != 0.0)
+        .filter(|l| leaf_correction(l.sum, l.count, &controls.stump) != 0.0)
         .map(|l| l.count)
         .sum();
     TreeCandidate {
@@ -719,6 +724,59 @@ mod tests {
             // Captured from the pre-#189 `search_stumps` at commit e71d4b3.
             "0b5066585122c60c97df09249eff0b81f9ca17be42198057e55aa910acf66154"
         );
+    }
+
+    /// Issue #202 — every leaf of a grown tree is its rows' residual sum over
+    /// `n + K`: shrunk once, however deep the leaf and however its statistics
+    /// were derived.
+    #[test]
+    fn tree_leaves_are_shrunk_exactly_once() {
+        let (cache, src, values, residual) = and_fixture();
+        let bins: Vec<usize> = (0..3).map(|f| cache.bins(f)).collect();
+        let mut leaves_checked = 0;
+        for growth in [GrowthPolicy::LevelWise, GrowthPolicy::BestFirst] {
+            for prior in [0.0, 100.0, 1000.0] {
+                let controls = TreeSearchControls {
+                    stump: SearchControls {
+                        min_leaf_records: 20.0,
+                        leaf_prior: prior,
+                        ..Default::default()
+                    },
+                    max_depth: 3,
+                    growth,
+                };
+                let trees = grow_tree(
+                    &src,
+                    &bins,
+                    &|f, b| cache.threshold(f, b),
+                    &|f| f,
+                    &controls,
+                    None,
+                )
+                .unwrap();
+                assert!(trees.iter().any(|t| t.depth >= 2));
+                for t in &trees {
+                    // Rows grouped by the correction they receive; two leaves
+                    // never share one on this fixture.
+                    let mut groups: std::collections::BTreeMap<u32, (f64, f64)> =
+                        std::collections::BTreeMap::new();
+                    for (v, r) in values.iter().zip(&residual) {
+                        let g = groups.entry(t.root.evaluate(v).to_bits()).or_default();
+                        g.0 += 1.0;
+                        g.1 += f64::from(*r);
+                    }
+                    let mut gain = 0.0;
+                    for (c, (n, s)) in groups {
+                        let c = f64::from(f32::from_bits(c));
+                        assert!((c - s / (n + prior)).abs() < 1e-6, "K={prior}: {c} n={n}");
+                        gain += 2.0 * c * s - n * c * c;
+                        leaves_checked += 1;
+                    }
+                    assert!((gain - t.gain).abs() < 1e-3, "{gain} vs {}", t.gain);
+                }
+            }
+        }
+        assert!(leaves_checked >= 24);
     }
 
     #[test]

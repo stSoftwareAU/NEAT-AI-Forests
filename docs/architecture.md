@@ -56,6 +56,7 @@ flowchart LR
 | `patch` | re-exports NEAT-AI-Rebase's patch format: the portable `Leaf` / `Split(Condition{terms, threshold})` tree, `f32` evaluator mirroring the `IF` kernel, provenance, content id (#184) | NEAT-AI-Rebase |
 | `graft` | the constant allocation and the anchor walk come from `neat_ai_rebase::forest`; patch → canonical `neat_core::IfNodeSpec` per node, the whole batch built by `neat_core::graft_if_nodes` (plus `graft_relay_node` for an `IF` output) onto a clone in canonical order; NEAT-AI-core compile, structural validation and `creature_validate` | NEAT-AI-core, NEAT-AI-Rebase |
 | `candidates` | analytical optimum, one-sided variants, magnitude scales, threshold jitter, random stumps; dedup + cap + graft | — |
+| `shrinkage` | the run's leaf-shrinkage settings (drawn or set), its journal record and outcome counts, the patch note and `forests-leaf-shrinkage` tag (#202); the estimator itself is `histogram::leaf_estimate` | — |
 | `quantise` | the run's quantisation factor (drawn or set), the zero-anchored grid, hyperplane quantisation, the stamp-and-check gate before grafting, `forests-quantise-factor` tags (#177) | NEAT-AI-Rebase |
 | `promote` | legacy screen → full scoring, or exact cohort ranking → ordinary winner/parent full verification; strict threshold and same-call baseline drift veto; diagnostic screen comparisons | **scorer** |
 | `run` | the loop, outputs, journal, promotion of winners, residual recomputation | — |

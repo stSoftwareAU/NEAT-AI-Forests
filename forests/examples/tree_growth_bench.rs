@@ -1,6 +1,6 @@
 //! Time tree growth on a production-shaped search set (Issue #69).
 //!
-//! cargo run --release --example tree_growth_bench -- [records] [features] [roots]
+//! cargo run --release --example tree_growth_bench -- [records] [features] [roots] [leaf prior]
 use neat_ai_forests::bins::quantile_edges;
 use neat_ai_forests::config::GrowthPolicy;
 use neat_ai_forests::histogram::{BinnedChunk, MemorySource, SearchControls};
@@ -12,6 +12,7 @@ fn main() {
     let records: usize = a.get(1).map_or(200_000, |s| s.parse().unwrap());
     let features: usize = a.get(2).map_or(300, |s| s.parse().unwrap());
     let roots: usize = a.get(3).map_or(8, |s| s.parse().unwrap());
+    let leaf_prior: f64 = a.get(4).map_or(0.0, |s| s.parse().unwrap());
     let mut seed = 42u64;
     let mut next = || {
         seed = seed
@@ -69,6 +70,7 @@ fn main() {
         stump: SearchControls {
             min_leaf_records: 50.0,
             top_k: usize::MAX,
+            leaf_prior,
             ..Default::default()
         },
         max_depth: 3,
@@ -89,7 +91,7 @@ fn main() {
         .len();
     }
     println!(
-        "{{\"records\":{records},\"features\":{features},\"roots\":{roots},\"trees\":{grown},\"ms\":{}}}",
+        "{{\"records\":{records},\"features\":{features},\"roots\":{roots},\"leafPrior\":{leaf_prior},\"trees\":{grown},\"ms\":{}}}",
         started.elapsed().as_millis()
     );
 }

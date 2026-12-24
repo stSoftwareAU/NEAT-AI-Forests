@@ -380,7 +380,15 @@ pub fn run_forests(
     let (resolved_cfg, arms) = crate::arms::resolve(cfg, seed);
     let cfg = &resolved_cfg;
     cfg.validate()?;
-    let arms_tag = arms.tag();
+    // How constant leaves are fitted (Issue #202): its own draw, its own
+    // stream, recorded whatever comes of the run.
+    let (shrinkage_cfg, shrinkage) =
+        crate::shrinkage::resolve(cfg, seed, &incumbent.checksum, &corpus.identity)?;
+    let cfg = &shrinkage_cfg;
+    let shrinkage_note = shrinkage.note();
+    let mut shrinkage_outcome = crate::shrinkage::LeafShrinkageOutcome::new(&shrinkage);
+    log::info(&shrinkage.describe());
+    let arms_tag = arms.tag_with(&shrinkage.arm_item());
     if arms
         .0
         .iter()
@@ -471,6 +479,7 @@ pub fn run_forests(
             cache_state: Some(cache_state),
             cache_dir_resolved: Some(cache_dir_resolved),
             quantise: Some(run_quantise.clone()),
+            leaf_shrinkage: Some(Box::new(shrinkage.clone())),
         },
     )?;
 
@@ -649,7 +658,11 @@ pub fn run_forests(
         // weighted count has to be compared against (Issue #64). Equal to the
         // row count when every weight is 1, which is every stride-sampled set.
         let searched_weight = hist.total_count;
-        let controls = cfg.search_controls();
+        let mut controls = cfg.search_controls();
+        // `K` is in search records; the counts are in importance-weight units
+        // (Issue #202). The mean weight is exactly 1 for an unweighted set.
+        controls.leaf_prior *= searched_weight / set.records().max(1) as f64;
+        let controls = controls;
         let threshold = set.threshold(search_bins);
         let stumps = search_stumps(&hist, &threshold, &controls, &backend_label);
         let mut discoveries: Vec<Discovery> = stumps
@@ -762,6 +775,13 @@ pub fn run_forests(
                     discoveries.extend(refined.discoveries);
                 }
                 Err(e) => log::warn(&format!("refine: cannot read the trees: {e}")),
+            }
+        }
+        // Everything found so far has constant leaves fitted by the shared
+        // estimator; linear leaves below have their own fit (Issue #202).
+        if let Some(note) = &shrinkage_note {
+            for d in &mut discoveries {
+                d.mark_shrunk(controls.leaf_prior, note);
             }
         }
         // Linear leaves (Issue #138): an intercept and a slope on a second
@@ -988,6 +1008,7 @@ pub fn run_forests(
                     },
                 );
                 p.provenance.notes.extend(boosted.notes.iter().cloned());
+                p.provenance.notes.extend(shrinkage_note.iter().cloned());
                 if let Some(columns) = &hidden_columns {
                     columns.resolve(&mut p);
                 }
@@ -1290,6 +1311,7 @@ pub fn run_forests(
         };
         if candidates.is_empty() {
             log::warn("no valid candidates this iteration");
+            shrinkage_outcome.observe(&record);
             append_journal_line(&journal_path, &JournalLine::Experiment(Box::new(record)))?;
             continue;
         }
@@ -1337,6 +1359,7 @@ pub fn run_forests(
                 log::warn(&format!("scorer failure: {e}"));
                 record.scoring_ms = Some(scoring_started.elapsed().as_millis() as u64);
                 record.scorer_error = Some(e.to_string());
+                shrinkage_outcome.observe(&record);
                 append_journal_line(&journal_path, &JournalLine::Experiment(Box::new(record)))?;
                 continue;
             }
@@ -1350,6 +1373,7 @@ pub fn run_forests(
             scorer_failures += 1;
             consecutive_failures += 1;
             log::warn(&format!("standalone verification failure: {e}"));
+            shrinkage_outcome.observe(&record);
             append_journal_line(&journal_path, &JournalLine::Experiment(Box::new(record)))?;
             continue;
         }
@@ -1438,6 +1462,7 @@ pub fn run_forests(
                     &state.incumbent,
                     &corpus,
                 );
+                shrinkage_outcome.observe(&record);
                 append_journal_line(&journal_path, &JournalLine::Experiment(Box::new(record)))?;
                 append_journal_line(&journal_path, &JournalLine::Baseline(new_baseline.clone()))?;
                 // Promote atomically: write winner file, then best.json.
@@ -1497,6 +1522,12 @@ pub fn run_forests(
                                     crate::quantise::QUANTISE_TAG,
                                     q.neuron_tag(&p.id()),
                                 )],
+                            );
+                        }
+                        if let Some(value) = crate::shrinkage::neuron_tag(p) {
+                            state.meta.tag_neuron(
+                                uuid,
+                                vec![Tag::new(crate::shrinkage::LEAF_SHRINKAGE_TAG, value)],
                             );
                         }
                         state.meta.tag_neuron(
@@ -1611,6 +1642,7 @@ pub fn run_forests(
                     &state.incumbent,
                     &corpus,
                 );
+                shrinkage_outcome.observe(&record);
                 append_journal_line(&journal_path, &JournalLine::Experiment(Box::new(record)))?;
             }
         }
@@ -1627,6 +1659,7 @@ pub fn run_forests(
             final_score: state.baseline.score,
             wall_ms,
             final_checksum: state.incumbent.checksum.clone(),
+            leaf_shrinkage: Some(shrinkage_outcome),
         }),
     )?;
     // After the journal, so a filing failure cannot cost the run its record of
@@ -3552,7 +3585,11 @@ pub(crate) mod tests {
         cfg.arm_policy = Arm::ALL.iter().map(|a| (*a, ArmPolicy::Draw)).collect();
         let (tag, config) = tags(&cfg);
         let (_, record) = crate::arms::resolve(&cfg, 5);
-        assert_eq!(tag, record.tag(), "the seed decides the draw");
+        assert_eq!(
+            tag,
+            record.tag_with("leaf-shrinkage=0:default"),
+            "the seed decides the draw"
+        );
         assert!(record.0.iter().all(|c| c.source == ArmSource::Drawn));
         for c in &record.0 {
             let key = match c.arm {
@@ -3672,6 +3709,210 @@ pub(crate) mod tests {
         let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
         let (_, q) = header(&r.journal_path);
         assert_eq!((q.factor, q.source), (0.1, FactorSource::Set));
+    }
+
+    fn shrinkage_header(path: &Path) -> crate::shrinkage::LeafShrinkageRun {
+        let JournalLine::RunHeader { leaf_shrinkage, .. } = &read_journal(path).unwrap()[0] else {
+            panic!("first line is the header")
+        };
+        leaf_shrinkage
+            .as_deref()
+            .cloned()
+            .expect("the header records it")
+    }
+
+    /// Issue #202 — end to end with shrinkage on: the header, summary, arms
+    /// tag, patch notes, neuron tags and report agree on one run id, and
+    /// enabled, contributed and won are counted apart. A run that accepts
+    /// nothing is recorded in full too.
+    #[test]
+    fn a_shrunken_winner_is_attributed_and_a_rejected_run_is_recorded() {
+        use crate::shrinkage::{LEAF_SHRINKAGE_TAG, LeafShrinkageMode, patch_shrinkage};
+        let (tmp, mut cfg) = fixture();
+        cfg.max_iterations = Some(2);
+        cfg.leaf_shrinkage = Some(LeafShrinkageMode::Bayes);
+        cfg.leaf_prior_strength = Some(50.0);
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert!(r.acceptances >= 1);
+        let run = shrinkage_header(&r.journal_path);
+        assert_eq!(run.prior_strength, 50.0);
+        let report = crate::report_from_journal(&r.journal_path).unwrap();
+        assert_eq!(report.leaf_shrinkage.as_ref(), Some(&run));
+        assert!(report.arms.contains("leaf-shrinkage=50:set"));
+
+        let experiments = experiments_of(&r);
+        let (mut contributed, mut evaluated, mut wins, mut gain) = (0, 0, 0, 0.0);
+        for e in &experiments {
+            for c in &e.candidates {
+                let noted: Vec<_> = std::iter::once(&c.patch)
+                    .chain(&c.combo)
+                    .filter_map(patch_shrinkage)
+                    .collect();
+                assert!(noted.iter().all(|n| *n == (50.0, run.run_id.as_str())));
+                assert!(
+                    !c.strategy.contains("random") || noted.is_empty(),
+                    "a random stump was not fitted: {}",
+                    c.strategy
+                );
+                if noted.is_empty() {
+                    continue;
+                }
+                contributed += 1;
+                evaluated += u64::from(c.full_score.is_some() || c.exact_score.is_some());
+                if e.winner.as_ref() == Some(&c.id) {
+                    wins += 1;
+                    gain += e.improvement.unwrap();
+                }
+            }
+        }
+        let outcome = report.leaf_shrinkage_outcome.clone().unwrap();
+        assert!(outcome.enabled);
+        assert_eq!(outcome.run_id, run.run_id);
+        assert_eq!(
+            (
+                outcome.contributed,
+                outcome.evaluated,
+                outcome.verified_wins
+            ),
+            (contributed, evaluated, wins)
+        );
+        assert!(outcome.contributed > outcome.evaluated && wins >= 1);
+        assert!((outcome.verified_gain - gain).abs() < 1e-15);
+        assert_eq!(outcome.replayed_wins, 0);
+
+        let published = std::fs::read_to_string(&r.best_path).unwrap();
+        let meta = CreatureMeta::from_json(&published);
+        let value = |n: &str| {
+            let t = meta.tags.iter().find(|t| t.name == n).unwrap();
+            t.value.clone()
+        };
+        assert_eq!(value(crate::arms::ARMS_TAG), report.arms);
+        let tagged: Vec<&str> = meta
+            .neuron_tags
+            .values()
+            .flatten()
+            .filter(|t| t.name == LEAF_SHRINKAGE_TAG)
+            .map(|t| t.value.as_str())
+            .collect();
+        assert!(!tagged.is_empty());
+        assert!(
+            tagged
+                .iter()
+                .all(|v| v.starts_with(&format!("bayes K=50 run={} patch=", run.run_id)))
+        );
+
+        // Nothing accepted: still enabled, still counted, no win claimed, and
+        // the published creature is the source untouched.
+        cfg.min_improvement = 1e9;
+        cfg.output_dir = tmp.path().join("out-none");
+        let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(r.acceptances, 0);
+        let report = crate::report_from_journal(&r.journal_path).unwrap();
+        assert_eq!(report.leaf_shrinkage, Some(run), "same inputs, same id");
+        let outcome = report.leaf_shrinkage_outcome.unwrap();
+        assert!(outcome.enabled && outcome.contributed > 0 && outcome.evaluated > 0);
+        assert_eq!((outcome.verified_wins, outcome.verified_gain), (0, 0.0));
+        assert_eq!(
+            std::fs::read_to_string(&r.best_path).unwrap(),
+            std::fs::read_to_string(&cfg.creature).unwrap()
+        );
+    }
+
+    /// Issue #202 — `off` and `bayes` with `K = 0` are today's run: the same
+    /// candidates and predicted gains, nothing attributed. A positive `K`
+    /// changes the candidates, so the comparison can fail.
+    #[test]
+    fn the_shrinkage_control_reproduces_the_unshrunk_run() {
+        use crate::shrinkage::LeafShrinkageMode::{Bayes, Off};
+        let (tmp, mut cfg) = fixture();
+        cfg.max_iterations = Some(2);
+        cfg.max_depth = 2;
+        cfg.oblique_candidates = 2;
+        cfg.boost_rounds = 2;
+        let run = |cfg: &ForestsConfig| {
+            let r = run_forests(cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+            let record = shrinkage_header(&r.journal_path);
+            let seen: Vec<_> = experiments_of(&r)
+                .iter()
+                .flat_map(|e| &e.candidates)
+                .map(|c| (c.id.clone(), c.predicted_gain.to_bits(), c.patch.clone()))
+                .collect();
+            (record, seen, std::fs::read_to_string(&r.best_path).unwrap())
+        };
+        let (record, unset, best) = run(&cfg);
+        assert_eq!(record.arm_item(), "leaf-shrinkage=0:default");
+        assert!(!best.contains(crate::shrinkage::LEAF_SHRINKAGE_TAG));
+        for (i, (mode, k)) in [(Off, None), (Bayes, Some(0.0)), (Bayes, Some(100.0))]
+            .into_iter()
+            .enumerate()
+        {
+            cfg.leaf_shrinkage = Some(mode);
+            cfg.leaf_prior_strength = k;
+            cfg.output_dir = tmp.path().join(format!("out-{i}"));
+            let (record, seen, _) = run(&cfg);
+            assert_eq!(record.is_active(), k == Some(100.0));
+            assert_eq!(seen == unset, !record.is_active(), "{mode:?} {k:?}");
+        }
+    }
+
+    /// Issue #202 — a winner replayed from another run keeps that run's
+    /// attribution and is not counted as this run's.
+    #[test]
+    fn a_replayed_shrunken_patch_keeps_its_origins_run() {
+        use crate::learnings::{CorpusId, HostName, LearningsStore, Outcome};
+        use crate::shrinkage::{LeafShrinkageMode, patch_shrinkage};
+        let (tmp, mut cfg) = fixture();
+        let shared = tmp.path().join("learnings");
+        cfg.learnings_dir = Some(shared.clone());
+        cfg.learnings_host = Some("host-a".into());
+        cfg.max_iterations = Some(1);
+        cfg.combo_candidates = 0;
+        cfg.leaf_shrinkage = Some(LeafShrinkageMode::Bayes);
+        cfg.leaf_prior_strength = Some(1.0);
+        let first = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(first.acceptances, 1);
+        let origin = shrinkage_header(&first.journal_path);
+        // What the first run filed, as another host would have: measured on
+        // some other creature, so this one is still due a try.
+        let store = |dir: &Path, host: &str| {
+            LearningsStore::new(
+                dir,
+                CorpusId::new(origin.corpus.clone()),
+                HostName::new(host),
+            )
+        };
+        let mut won: Vec<_> = store(&shared, "host-a")
+            .load()
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.outcome == Outcome::Accepted)
+            .collect();
+        assert_eq!(won.len(), 1);
+        won[0].incumbent = "another-creature".into();
+        let other = tmp.path().join("other-learnings");
+        store(&other, "host-a").append(&won).unwrap();
+        cfg.learnings_dir = Some(other);
+        cfg.learnings_host = Some("host-b".into());
+
+        cfg.output_dir = tmp.path().join("out-replay");
+        cfg.leaf_shrinkage = Some(LeafShrinkageMode::Off);
+        // A replay must win: leave it nothing better to lose to.
+        cfg.candidates = 1;
+        let second = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+        assert_eq!(second.acceptances, 1);
+        let e = &experiments_of(&second)[0];
+        let w = &e.candidates[0];
+        assert_eq!(w.strategy, "replay");
+        assert_eq!(
+            patch_shrinkage(&w.patch),
+            Some((1.0, origin.run_id.as_str()))
+        );
+        let report = crate::report_from_journal(&second.journal_path).unwrap();
+        assert_eq!(report.accepted[0].leaf_prior_strength, Some(1.0));
+        let outcome = report.leaf_shrinkage_outcome.unwrap();
+        assert!(!outcome.enabled);
+        assert_eq!((outcome.contributed, outcome.verified_wins), (0, 0));
+        assert_eq!(outcome.replayed_wins, 1);
     }
 
     #[test]

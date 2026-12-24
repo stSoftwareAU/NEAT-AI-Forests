@@ -183,10 +183,13 @@ pub fn file_verdicts(verdicts: &[Verdict<'_>], ctx: &Context, known: &[Learning]
         .collect()
 }
 
-/// A patch with its run-local provenance notes dropped.
+/// A patch with its run-local provenance notes dropped. How its leaves were
+/// fitted describes the patch, so that note stays (Issue #202).
 fn trimmed(p: &Patch) -> Patch {
     let mut out = p.clone();
-    out.provenance.notes = Vec::new();
+    out.provenance
+        .notes
+        .retain(|n| crate::shrinkage::is_shrinkage_note(n));
     out
 }
 
