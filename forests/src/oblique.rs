@@ -11,7 +11,7 @@ use rand::Rng;
 use rand::rngs::StdRng;
 use serde::{Deserialize, Serialize};
 
-use crate::histogram::SearchControls;
+use crate::histogram::{SearchControls, leaf_estimate};
 use crate::patch::{Condition, Node, Term};
 use crate::strategies::RawSample;
 
@@ -77,10 +77,9 @@ fn best_threshold(
         if nl < controls.min_leaf_records || nr < controls.min_leaf_records {
             continue;
         }
-        let clamp =
-            |s: f64, n: f64| (s / n).clamp(-controls.max_correction, controls.max_correction);
-        let (cl, cr) = (clamp(sl, nl), clamp(sr, nr));
-        let (gl, gr) = (2.0 * cl * sl - nl * cl * cl, 2.0 * cr * sr - nr * cr * cr);
+        let estimate =
+            |s: f64, n: f64| leaf_estimate(s, n, controls.leaf_prior, controls.max_correction);
+        let ((cl, gl), (cr, gr)) = (estimate(sl, nl), estimate(sr, nr));
         for kind in &controls.kinds {
             let (l, r, g, a) = kind.combine((cl, gl, nl), (cr, gr, nr));
             if g > 0.0 && best.as_ref().is_none_or(|b| g > b.3) {
@@ -253,6 +252,30 @@ pub fn search_oblique(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #202 — the oblique search fits its leaves with the shared
+    /// estimate, before the clamp.
+    #[test]
+    fn oblique_leaves_use_the_shared_leaf_estimate() {
+        let p = [0.0f32, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let residual = [-0.5f32, -0.5, 0.25, 0.25, 0.25, 0.25];
+        let controls = |leaf_prior: f64| SearchControls {
+            min_leaf_records: 1.0,
+            kinds: vec![crate::histogram::StumpKind::TwoLeaf],
+            leaf_prior,
+            ..Default::default()
+        };
+        let weight = [1.0f32; 6];
+        assert_eq!(
+            best_threshold(&p, &residual, &weight, &controls(0.0)).unwrap(),
+            (0.0, -0.5, 0.25, 0.75, 6.0)
+        );
+        // K = 2: −1/(2+2) and 1/(4+2).
+        let (_, l, r, g, _) = best_threshold(&p, &residual, &weight, &controls(2.0)).unwrap();
+        assert_eq!((l, r), (-0.25, (1.0f64 / 6.0) as f32));
+        let expected = (0.5 - 2.0 * 0.0625) + (2.0 / 6.0 - 4.0 / 36.0);
+        assert!((g - expected).abs() < 1e-12, "{g} vs {expected}");
+    }
     use crate::histogram::brute_force_best_stump;
     use rand::SeedableRng;
 

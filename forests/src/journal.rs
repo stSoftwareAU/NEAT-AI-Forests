@@ -335,6 +335,10 @@ pub struct SummaryRecord {
     pub wall_ms: u64,
     /// Final incumbent checksum.
     pub final_checksum: String,
+    /// What the run's shrunken leaves came to (Issue #202), zeroes included.
+    /// `None` in journals from older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_shrinkage: Option<crate::shrinkage::LeafShrinkageOutcome>,
 }
 
 /// Whether each cache file already existed when a run started (Issue #155).
@@ -392,6 +396,10 @@ pub enum JournalLine {
         /// journals from older builds.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         quantise: Option<crate::quantise::QuantiseProvenance>,
+        /// The leaf-shrinkage experiment as this run resolved it (Issue
+        /// #202), the control included. `None` in journals from older builds.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        leaf_shrinkage: Option<Box<crate::shrinkage::LeafShrinkageRun>>,
     },
     /// Authoritative baseline (also written after each acceptance).
     Baseline(AuthoritativeBaseline),
@@ -458,6 +466,8 @@ mod tests {
     fn lines_round_trip_and_malformed_is_error() {
         let tmp = tempfile::tempdir().unwrap();
         let p = tmp.path().join("experiments.jsonl");
+        let (_, shrinkage) =
+            crate::shrinkage::resolve(&crate::ForestsConfig::default(), 2, "abc", "def").unwrap();
         let header = JournalLine::RunHeader {
             timestamp_unix: 1,
             seed: 2,
@@ -481,6 +491,7 @@ mod tests {
                 }
                 .provenance(2, "def"),
             ),
+            leaf_shrinkage: Some(Box::new(shrinkage.clone())),
         };
         append_journal_line(&p, &header).unwrap();
         let summary = JournalLine::Summary(SummaryRecord {
@@ -492,6 +503,7 @@ mod tests {
             final_score: 0.5,
             wall_ms: 10,
             final_checksum: "abc".into(),
+            leaf_shrinkage: Some(crate::shrinkage::LeafShrinkageOutcome::new(&shrinkage)),
         });
         append_journal_line(&p, &summary).unwrap();
         assert_eq!(read_journal(&p).unwrap(), vec![header, summary]);
@@ -519,6 +531,7 @@ mod tests {
             cache_dir_resolved,
             seed,
             quantise,
+            leaf_shrinkage,
             ..
         } = &lines[0]
         else {
@@ -528,6 +541,7 @@ mod tests {
         assert_eq!(*cache_state, None);
         assert_eq!(*cache_dir_resolved, None);
         assert_eq!(*quantise, None, "Issue #177: older headers carry no factor");
+        assert_eq!(*leaf_shrinkage, None, "Issue #202: nor leaf shrinkage");
     }
 
     /// Issue #39 — a rejected candidate stays visible in the journal, reason

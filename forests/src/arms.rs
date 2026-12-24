@@ -168,6 +168,16 @@ impl ArmsRecord {
             .collect::<Vec<_>>()
             .join(",")
     }
+
+    /// [`tag`](Self::tag) with one more `flag=value:source` item, in order:
+    /// a setting a run decides outside the four families (Issue #202).
+    pub fn tag_with(&self, item: &str) -> String {
+        let tag = self.tag();
+        let mut items: Vec<&str> = tag.split(',').filter(|i| !i.is_empty()).collect();
+        items.push(item);
+        items.sort_unstable();
+        items.join(",")
+    }
 }
 
 /// Resolve every arm of `cfg` for a run seeded with `seed`: draw the ones the

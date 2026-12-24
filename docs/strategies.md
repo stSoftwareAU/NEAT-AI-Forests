@@ -14,6 +14,7 @@ candidate; the full-corpus scorer gate in `promote` is unconditional.
 | `--feature-selection random --feature-fraction f` | seeded feature subset | `feature-selection=random k/n` |
 | `--feature-selection error-ranked` | top features by between-bin variance of mean residual (a correlation-ratio proxy) | `feature-selection=error-ranked k/n` |
 | `--magnitude-scales 1,0.5,1.5,-1` | leaf scales around the analytical optimum (negative = opposite) | strategy suffix `/scale`, note `scale=…` |
+| `--leaf-shrinkage bayes`, `--leaf-prior-strength K` | leaves fitted as `S/(n+K)`, so rare leaves count for less (Issue #202) | note `leaf-shrinkage=bayes K=… run=…` beside the patch's own strategy |
 | one-sided variants (always) | zero one leaf of a two-leaf stump so most records stay untouched | strategy suffix `/one-sided` |
 | `--threshold-jitter j` | neighbouring bin edges ±1..j around each top stump | strategy `threshold-jitter` |
 | `--random-candidates n` | uniformly random feature/edge/kind, magnitude ~ residual σ | strategy `random-stump`, backend `random` |
@@ -181,7 +182,7 @@ Every creature the run publishes carries the creature-level tag
 `forests-arms`, beside `score`, `forests` and `forests-detail`:
 
 ```text
-hidden-features=256:drawn,linear-leaf-conditions=0:set,refine-leaves=8:drawn,refit-every=0:forced
+hidden-features=256:drawn,leaf-shrinkage=100:drawn,linear-leaf-conditions=0:set,refine-leaves=8:drawn,refit-every=0:forced
 ```
 
 Each arm is `flag=value:source`, sorted by flag name; the source is `drawn`,
@@ -198,6 +199,71 @@ acceptances, Δ per wall hour, Δ per full scorer call and how many accepted
 patches the family itself produced. Only `drawn` arms count. One run proves
 nothing: the champion and corpus move between runs, so expect a few dozen per
 arm before reading a verdict.
+
+## Leaf shrinkage (Issue #202)
+
+A constant leaf is normally the plain residual mean of its records, `S/n`,
+whether that is 50 records or 50,000. `--leaf-shrinkage bayes` puts a
+zero-centred normal prior on the leaf and uses its posterior mean instead:
+
+```text
+residual ~ N(c, σ²),  c ~ N(0, σ²/K)   ⇒   c = S / (n + K)
+```
+
+`K` (`--leaf-prior-strength`) is the prior's weight in search records: a leaf
+with `n = K` is halved, one with far more records barely moves. The result is
+clamped to `--max-correction` as before, and the proxy gain is what the applied
+`c` buys, `2cS − nc²`, so a rare noisy split also **ranks** below a better
+supported one. `--min-leaf-records`, `--min-gain` and the finite checks still
+apply, and the full-corpus scorer still decides. This borrows the leaf prior of
+[Chipman, George & McCulloch 2010 (BART)](https://doi.org/10.1214/09-AOAS285)
+and nothing else from it: no prior on tree structure, no posterior sampling and
+no estimate of σ.
+
+**What it covers.** Stumps, trees, oblique splits, refinements of leaves already
+on the creature and boosting rounds share one estimator
+(`histogram::leaf_estimate`). Random stumps, linear leaves (#138), the leaf
+refit (#137) and the readout refit are fitted as before and carry no note.
+
+**Against its neighbours.** `--magnitude-scales` multiplies every leaf of a
+patch by the same factor, after the split was chosen on the unshrunk gain, and
+costs a candidate per scale. The ridge refit solves for leaves already accepted,
+jointly, with a ridge relative to each leaf's own curvature, so it does not
+single out leaves with few records. Shrinkage acts before either, on the choice
+of split. All three combine.
+
+**Support.** `n` counts search records (importance-weighted under
+`stratified` and `residual-weighted` sampling; `K` is rescaled to match).
+Neighbouring records are usually correlated, so a leaf's effective support is
+smaller than `n` and a given `K` shrinks less than its face value suggests. The
+corpus carries no group or time key, so no group-aware count is possible; the
+run record says so in `supportBasis`. A long-tailed corpus is a reason to try a
+larger `K`.
+
+**Which settings a run uses.** Values given are used as given, `off` and `0`
+included. An unset mode is drawn `off` (the control) or `bayes` with probability
+½, and an unset `K` from 10, 100 and 1000, once per run, from the run seed with
+a salt of their own. `--no-random-arms` leaves an unset mode off and an unset
+`K` under an explicit `bayes` at 100. A negative or non-finite `K` is refused.
+A `K` given while the mode is off is recorded as inapplicable. Shrunken patches
+are ordinary constant-leaf patches, so the draw also applies under
+`--enhancements`. To replay a run, pass its `--seed`; to switch shrinkage off,
+pass `--leaf-shrinkage off`.
+
+**What is recorded.** The journal's run header always carries `leafShrinkage`,
+the control included. The summary counts what came of it, keeping three things
+apart: `enabled` (the run's mode), `contributed` and `evaluated` (candidates
+with shrunken leaves) and `verifiedWins` (those the full-corpus scorer
+accepted). A win means the winning patch has shrunken leaves, not that shrinkage
+is why it won; that takes a comparison between runs, which
+`scripts/report-experiments.sh` prints per prior strength. The patch note
+survives combination, carry-forward, the learnings cache and replay, and a
+replayed patch keeps its origin's run id. Notes and tags are no part of the
+patch id; the shrunken leaf values are, so the caches never confuse a shrunken
+patch with its unshrunken twin.
+
+Measured results are in
+[`docs/benchmarks.md`](benchmarks.md#leaf-shrinkage-issue-202).
 
 ## Quantised conditions (Issue #177)
 

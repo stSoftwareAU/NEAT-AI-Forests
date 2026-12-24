@@ -57,6 +57,11 @@ pub struct AcceptedGain {
     /// for patches that make no condition and for older journals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantise_factor: Option<f64>,
+    /// The prior strength the winner's constant leaves were shrunk with
+    /// (Issue #202), the first shrunken member's for a combination. Its own,
+    /// so a replayed patch keeps its origin's. Absent for plain means.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_prior_strength: Option<f64>,
 }
 
 /// Candidate-level comparison of exact and hypothetical sampled ranks.
@@ -200,6 +205,14 @@ pub struct JournalReport {
     /// from the run header. Absent for journals from older builds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quantise: Option<crate::quantise::QuantiseProvenance>,
+    /// The run's leaf-shrinkage settings (Issue #202), from the run header.
+    /// Absent for journals from older builds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_shrinkage: Option<crate::shrinkage::LeafShrinkageRun>,
+    /// What those settings came to, from the summary. Absent for journals
+    /// from older builds and for a run that was killed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_shrinkage_outcome: Option<crate::shrinkage::LeafShrinkageOutcome>,
 }
 
 fn bump(map: &mut BTreeMap<String, StrategyStats>, key: &str, f: impl FnOnce(&mut StrategyStats)) {
@@ -220,6 +233,7 @@ pub fn report_from_lines(lines: &[JournalLine]) -> JournalReport {
                 timestamp_unix,
                 arms,
                 quantise,
+                leaf_shrinkage,
                 ..
             } => {
                 start.get_or_insert(*timestamp_unix);
@@ -228,6 +242,9 @@ pub fn report_from_lines(lines: &[JournalLine]) -> JournalReport {
                 }
                 if r.quantise.is_none() {
                     r.quantise.clone_from(quantise);
+                }
+                if r.leaf_shrinkage.is_none() {
+                    r.leaf_shrinkage = leaf_shrinkage.as_deref().cloned();
                 }
             }
             JournalLine::Baseline(b) => {
@@ -354,6 +371,10 @@ pub fn report_from_lines(lines: &[JournalLine]) -> JournalReport {
                             affected_fraction: c.affected_fraction,
                             at_wall_ms: at,
                             quantise_factor: c.patch.provenance.quantise.as_ref().map(|q| q.factor),
+                            leaf_prior_strength: std::iter::once(&c.patch)
+                                .chain(&c.combo)
+                                .find_map(crate::shrinkage::patch_shrinkage)
+                                .map(|(prior, _)| prior),
                         });
                     }
                     r.score_trajectory.push(e.baseline_score + imp);
@@ -364,6 +385,7 @@ pub fn report_from_lines(lines: &[JournalLine]) -> JournalReport {
                 r.wall_ms = s.wall_ms;
                 r.final_score = Some(s.final_score);
                 r.opening_score.get_or_insert(s.opening_score);
+                r.leaf_shrinkage_outcome.clone_from(&s.leaf_shrinkage);
             }
         }
     }
@@ -708,6 +730,7 @@ mod tests {
                 cache_state: None,
                 cache_dir_resolved: None,
                 quantise: Some(quantise.clone()),
+                leaf_shrinkage: None,
             },
             JournalLine::Baseline(baseline.clone()),
             JournalLine::Experiment(Box::new(exp)),
@@ -725,6 +748,7 @@ mod tests {
                 final_score: 0.52,
                 wall_ms: 120_000,
                 final_checksum: "b".into(),
+                leaf_shrinkage: None,
             }),
         ];
         let r = report_from_lines(&lines);

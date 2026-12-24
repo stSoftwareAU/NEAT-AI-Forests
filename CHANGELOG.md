@@ -7,6 +7,21 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Added
 
+- **Support-aware leaf shrinkage (Issue #202).** `--leaf-shrinkage off|bayes`
+  and `--leaf-prior-strength K` fit constant residual leaves as the posterior
+  mean `S/(n+K)` instead of `S/n`, in one estimator shared by the stump, tree,
+  oblique, refinement and boosting searches, and rank splits by the gain of the
+  applied value. Each setting left unset is drawn once per run from the seed
+  (off or bayes at ½; `K` from 10, 100, 1000), on its own random stream;
+  `--no-random-arms` turns the draw off and `off` or `K = 0` reproduces today's
+  search exactly. The journal records the resolved settings and their outcome
+  even when nothing is accepted, `forests-arms` gains `leaf-shrinkage`, shrunken
+  patches carry a provenance note that survives replay and their neurons the tag
+  `forests-leaf-shrinkage`, and `scripts/report-experiments.sh` groups runs and
+  accepted patches by prior strength. `leaf_shrinkage_bench` measures it against
+  the control, magnitude scales and the ridge refit: better on held-out records,
+  slightly worse on verified improvement per hour (`docs/benchmarks.md`).
+
 - **Grafts and refits honour frozen neurons and synapses (Issue #176).**
   `graft::gate_candidate(before, after)` runs
   `neat_core::check_frozen_topology` first and refuses a candidate with

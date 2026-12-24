@@ -54,6 +54,14 @@ pub const DEFAULT_REFIT_STEPS: [f64; 3] = [0.25, 0.5, 1.0];
 /// Default refit ridge strengths (Issue #137).
 pub const DEFAULT_REFIT_RIDGES: [f64; 2] = [1.0, 0.1];
 
+fn is_default_policy(p: &crate::arms::ArmPolicy) -> bool {
+    *p == crate::arms::ArmPolicy::Default
+}
+
+fn default_leaf_policy() -> crate::arms::ArmPolicy {
+    crate::arms::ArmPolicy::Default
+}
+
 fn default_refit_steps() -> Vec<f64> {
     DEFAULT_REFIT_STEPS.to_vec()
 }
@@ -315,6 +323,21 @@ pub struct ForestsConfig {
     /// emptied once [`crate::arms::resolve`] has run.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub arm_policy: BTreeMap<crate::arms::Arm, crate::arms::ArmPolicy>,
+    /// How constant residual leaves are fitted (Issue #202). `None` = decided
+    /// by `leaf_shrinkage_policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_shrinkage: Option<crate::shrinkage::LeafShrinkageMode>,
+    /// Prior strength `K` in search records (Issue #202). `None` = drawn when
+    /// shrinkage is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf_prior_strength: Option<f64>,
+    /// What an unset `leaf_shrinkage` means: drawn from the run seed, or off
+    /// (Issue #202). Off for a programmatic config.
+    #[serde(
+        default = "default_leaf_policy",
+        skip_serializing_if = "is_default_policy"
+    )]
+    pub leaf_shrinkage_policy: crate::arms::ArmPolicy,
     /// Shared learnings cache root (`None` = the cache is off, Issue #60).
     ///
     /// What worked and what failed is written here as one append-only file per
@@ -394,6 +417,9 @@ impl Default for ForestsConfig {
             max_consecutive_scorer_failures: 3,
             enhancements: false,
             arm_policy: BTreeMap::new(),
+            leaf_shrinkage: None,
+            leaf_prior_strength: None,
+            leaf_shrinkage_policy: default_leaf_policy(),
             learnings_dir: None,
             learnings_host: None,
             learnings_replay: 8,
@@ -408,6 +434,9 @@ impl ForestsConfig {
         if let Some(f) = self.quantise_factor {
             neat_core::condition_quantise::validate_condition_factor(f)
                 .map_err(|e| format!("--quantise-factor: {e}"))?;
+        }
+        if let Some(k) = self.leaf_prior_strength {
+            crate::shrinkage::validate_prior_strength(k)?;
         }
         if self.bins < 2 || self.bins > crate::bins::MAX_BINS {
             return Err(format!("--bins must be in 2..={}", crate::bins::MAX_BINS));
@@ -516,6 +545,12 @@ impl ForestsConfig {
             kinds: self.stump_kinds.clone(),
             top_k: self.top_k,
             max_per_feature: self.max_per_feature,
+            leaf_prior: match self.leaf_shrinkage {
+                Some(crate::shrinkage::LeafShrinkageMode::Bayes) => {
+                    self.leaf_prior_strength.unwrap_or(0.0)
+                }
+                _ => 0.0,
+            },
         }
     }
 

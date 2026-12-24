@@ -138,6 +138,9 @@ pub struct Discovery {
     pub side_records: Option<(f64, f64)>,
     /// Notes.
     pub notes: Vec<String>,
+    /// Prior strength the constant leaves were shrunk with, in count units;
+    /// 0 for plain means and for leaves shrinkage does not fit (Issue #202).
+    pub leaf_prior: f64,
     /// `Some` when the discovery refines a leaf already on the creature
     /// (Issue #140): its patches attach there instead of at the anchor.
     pub parent: Option<crate::patch::Attach>,
@@ -154,6 +157,7 @@ impl Discovery {
             affected: s.affected_records,
             side_records: Some((s.left_records, s.right_records)),
             notes: vec![format!("kind={:?} bin={}", s.kind, s.bin)],
+            leaf_prior: 0.0,
             parent: None,
         }
     }
@@ -168,6 +172,7 @@ impl Discovery {
             affected: t.affected_records,
             side_records: None,
             notes: vec![format!("growth={}", t.growth)],
+            leaf_prior: 0.0,
             parent: None,
         }
     }
@@ -182,8 +187,40 @@ impl Discovery {
             affected: o.affected_records,
             side_records: None,
             notes: vec![format!("origin={}", o.origin)],
+            leaf_prior: 0.0,
             parent: None,
         }
+    }
+}
+
+impl Discovery {
+    /// Record that the constant leaves were fitted under a prior worth
+    /// `leaf_prior` records, with the run's provenance `note` (Issue #202).
+    pub fn mark_shrunk(&mut self, leaf_prior: f64, note: &str) {
+        self.leaf_prior = leaf_prior;
+        self.notes.push(note.to_string());
+    }
+
+    /// Predicted gain of every leaf multiplied by `scale`.
+    fn scaled_gain(&self, scale: f64) -> f64 {
+        if scale < 0.0 {
+            return -self.gain.abs();
+        }
+        if self.leaf_prior == 0.0 {
+            return self.gain * (2.0 * scale - scale * scale);
+        }
+        // A shrunken leaf is not the optimum, so its gain 2cS − nc² is not
+        // nc². With S = c(n + K), Σnc² = gain − 2KΣc², and scaling c by s
+        // gives s(gain + Σnc²) − s²Σnc².
+        let quadratic = self.gain - 2.0 * self.leaf_prior * sum_squared_leaves(&self.root);
+        scale * (self.gain + quadratic) - scale * scale * quadratic
+    }
+}
+
+fn sum_squared_leaves(node: &Node) -> f64 {
+    match node {
+        Node::Leaf { correction, .. } => f64::from(*correction).powi(2),
+        Node::Split { left, right, .. } => sum_squared_leaves(left) + sum_squared_leaves(right),
     }
 }
 
@@ -268,11 +305,6 @@ pub fn expand_discoveries(
             continue;
         }
         for d in discoveries {
-            let gain = if scale < 0.0 {
-                -d.gain.abs()
-            } else {
-                d.gain * (2.0 * f64::from(scale) - f64::from(scale) * f64::from(scale))
-            };
             let mut p = make(
                 d,
                 d.root.scaled(scale),
@@ -282,7 +314,7 @@ pub fn expand_discoveries(
                     vec![format!("scale={scale}")],
                 ),
             );
-            p.provenance.predicted_gain = gain;
+            p.provenance.predicted_gain = d.scaled_gain(f64::from(scale));
             out.push(p);
         }
     }
@@ -550,6 +582,48 @@ mod tests {
             notes: vec![],
             graft_constants: GraftConstants::default(),
             if_correction: crate::config::IfCorrection::Relay,
+        }
+    }
+
+    /// Issue #202 — scaling a shrunken leaf predicts what the scaled leaf
+    /// really buys, and an unshrunk discovery keeps the old formula.
+    #[test]
+    fn a_scaled_shrunken_leaf_predicts_its_own_gain() {
+        let (k, sides) = (100.0, [(-30.0, 80.0), (90.0, 400.0)]);
+        let fit = |scale: f64, k: f64| -> (Vec<f64>, f64) {
+            let c: Vec<f64> = sides.iter().map(|(s, n)| s / (n + k) * scale).collect();
+            let g = c
+                .iter()
+                .zip(&sides)
+                .map(|(c, (s, n))| 2.0 * c * s - n * c * c)
+                .sum();
+            (c, g)
+        };
+        for prior in [0.0, k] {
+            let (c, gain) = fit(1.0, prior);
+            let mut d = Discovery {
+                root: Node::stump(1, 0.0, c[0] as f32, c[1] as f32),
+                strategy: "histogram-stump".into(),
+                backend: "cpu".into(),
+                gain,
+                affected: 480.0,
+                side_records: Some((80.0, 400.0)),
+                notes: vec![],
+                leaf_prior: 0.0,
+                parent: None,
+            };
+            if prior > 0.0 {
+                d.mark_shrunk(prior, "note");
+                assert_eq!(d.notes, ["note"]);
+            }
+            for scale in [0.25, 0.5, 1.0, 1.2] {
+                let (got, want) = (d.scaled_gain(scale), fit(scale, prior).1);
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "K={prior} ×{scale}: {got} vs {want}"
+                );
+            }
+            assert_eq!(d.scaled_gain(-1.0), -gain);
         }
     }
 

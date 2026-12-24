@@ -92,6 +92,63 @@ parameter `ν`) — and it is why magnitude variants are now emitted before
 one-sided ones. `--magnitude-scales` is that shrinkage parameter, searched
 rather than fixed.
 
+### Leaf shrinkage (Issue #202)
+
+`forests/examples/leaf_shrinkage_bench.rs` pairs runs on the same starting
+creature, corpus, seed and iteration budget, changing the leaf settings alone,
+and re-measures each finished creature on 20,000 held-out records.
+
+```bash
+cargo run --release --example leaf_shrinkage_bench -- --scorer "$SCORER" --seeds 40
+```
+
+Measured on 24 December 2026 on a shared 4-core x86-64 Linux host: 40 pairs,
+3,000 training records, 12 inputs, 4 iterations, `--min-leaf-records 10`,
+generated data. `signal` has three real effects under noise; `noise` is the
+negative control, with nothing to learn. Every arm made about 36 full
+evaluations and 4 verified wins per run, and no run had zero wins.
+
+| scenario | arm | gain/run | gain/hour | training MSE drop | held-out MSE drop | held-out better than control |
+|---|---|---|---|---|---|---|
+| signal | control (`S/n`) | 6.50e-3 | 166 | 6.50e-3 | 2.06e-3 | — |
+| signal | K = 10 | 6.46e-3 | 165 | 6.46e-3 | 2.34e-3 | 29/40 |
+| signal | K = 100 | 6.18e-3 | 158 | 6.18e-3 | 3.18e-3 | 39/40 |
+| signal | K = 1000 | 5.33e-3 | 135 | 5.33e-3 | **3.78e-3** | 40/40 |
+| signal | scales 1, 0.5, 0.25 | 6.51e-3 | 167 | 6.51e-3 | 2.14e-3 | 11/40 |
+| signal | scales + K = 100 | 6.21e-3 | 156 | 6.21e-3 | 3.10e-3 | 39/40 |
+| signal | ridge refit every iteration | 6.50e-3 | 161 | 6.50e-3 | 2.04e-3 | 3/40 |
+| noise | control (`S/n`) | 2.75e-3 | 67 | 2.75e-3 | −2.90e-3 | — |
+| noise | K = 10 | 2.74e-3 | 67 | 2.74e-3 | −2.46e-3 | 31/40 |
+| noise | K = 100 | 2.35e-3 | 58 | 2.36e-3 | −1.50e-3 | 38/40 |
+| noise | K = 1000 | 1.44e-3 | 34 | 1.44e-3 | **−0.59e-3** | 40/40 |
+| noise | scales 1, 0.5, 0.25 | 2.73e-3 | 67 | 2.73e-3 | −2.75e-3 | 16/40 |
+| noise | scales + K = 100 | 2.34e-3 | 57 | 2.35e-3 | −1.50e-3 | 39/40 |
+| noise | ridge refit every iteration | 2.73e-3 | 66 | 2.73e-3 | −2.83e-3 | 4/40 |
+
+Read the two halves together:
+
+- **On the metric that matters here, verified improvement per hour, shrinkage
+  loses**, by 0.5–19 % on signal. That is by construction: the scorer runs on
+  the corpus the leaves were fitted to, and `S/n` is the best possible leaf
+  there. It is a null result for the accept rule.
+- **On records the run never saw, shrinkage wins**, and by more as `K` grows:
+  the control keeps 32 % of its training gain, `K = 1000` keeps 71 %. On pure
+  noise every arm still collects "verified" wins and every one makes the
+  creature worse on held-out records; shrinkage limits the damage and does not
+  prevent it.
+
+This is a small corpus chosen so that overfitting shows. With 2 M records a leaf
+of 50,000 is untouched by `K = 1000`, so production effects should be far
+smaller in both directions, and only the fleet's drawn runs can say which way
+they fall. The 0.5 that won so often in the table above scales whole patches on
+a real corpus; the two results do not contradict each other.
+
+**Cost.** `tree_growth_bench 200000 60 8 <K>` (histogram accumulation, stump
+ranking and tree growth, seven alternating runs each) took a median 567 ms
+(546–597) at `K = 0` and 576 ms (571–619) at `K = 100`, inside the spread, with
+the same 73 MiB peak. The estimator adds one addition per leaf and stores
+nothing.
+
 ### Where the screen sits
 
 Two-phase screening with authoritative promotion is **racing**: evaluate every
