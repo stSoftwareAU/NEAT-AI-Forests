@@ -1573,6 +1573,44 @@ mod tests {
         }
     }
 
+    /// `min_clamped_if_creature` with a `HARD_TANH` body behind the clamps.
+    fn min_clamped_hard_tanh_creature() -> CreatureExport {
+        let mut c = min_clamped_if_creature(4);
+        c.neurons[0].squash = Some("HARD_TANH".into());
+        for s in &mut c.synapses {
+            s.synapse_type = None;
+        }
+        c
+    }
+
+    /// `HARD_TANH` is `clamp(sum, -1, 1)`: one more clamp, on a sum that takes
+    /// the correction as an `IDENTITY`'s does.
+    #[test]
+    fn a_hard_tanh_body_behind_the_clamps_takes_the_correction_in_its_sum() {
+        let inc = min_clamped_hard_tanh_creature();
+        let (uuid, gain) = neat_ai_rebase::forest::graft_anchor(&inc, 0).unwrap();
+        assert_eq!((uuid.as_str(), gain), ("body-if", 0.5));
+        let patch = Patch::new(0, Node::stump(0, 0.0, -0.3, 0.4), Provenance::default());
+        for constants in MODES {
+            let grafted = graft_patch_with(&inc, &patch, constants).unwrap().creature;
+            let mut base = compile_creature(&inc).unwrap();
+            let mut cand = compile_creature(&grafted).unwrap();
+            let (mut moved, mut held) = (0, 0);
+            for rec in records(400, 4) {
+                let sum = 0.01 + rec[0] + 2.0 * rec[1] - rec[2] + 2.0 * patch.evaluate(&rec);
+                let want = (0.5 * sum.clamp(-1.0, 1.0)).min(0.98 * rec[3]).min(rec[3]);
+                let got = cand.activate(&rec, 1)[0];
+                assert!((got - want).abs() <= 1e-5, "{got} != oracle {want}");
+                if (got - base.activate(&rec, 1)[0]).abs() > 1e-6 {
+                    moved += 1;
+                } else {
+                    held += 1;
+                }
+            }
+            assert!(moved > 0 && held > 0, "moved {moved}, held {held}");
+        }
+    }
+
     /// The walk reports where a correction can enter and what it is worth
     /// there, so a run can say which neuron it is grafting onto.
     #[test]

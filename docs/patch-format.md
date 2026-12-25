@@ -191,7 +191,8 @@ one weighted source (plus bias), so it *is* linear in the source it selects:
 add `c` there and the clamp moves by `w · c` on every record that selects it.
 The graft therefore walks past the clamp onto that source, multiplying a running
 gain by the synapse weight, and repeats until it reaches a neuron a correction
-can be added to (an `IF`, or an `IDENTITY`). The root's outward edge then
+can be added to (an `IF`, an `IDENTITY`, or a `HARD_TANH`, which is itself a
+clamp on its own sum and keeps its squash). The root's outward edge then
 carries `1 / gain`, so the patch's leaves stay in the output space the residuals
 were measured in.
 
@@ -201,7 +202,7 @@ the scorer sees that and judges the candidate on it. The walk descends only
 where the choice of source is unambiguous (exactly one source that is neither an
 input nor a constant), refuses any aggregate other than `MINIMUM`, `MAXIMUM` or
 `IF` (none in core today; `MEAN` was retired in core #977 and is no longer a
-squash core knows), refuses a point-wise neuron found *behind* a clamp
+squash core knows), refuses any other point-wise neuron found *behind* a clamp
 (residuals were never measured in its pre-squash space), and stops after eight
 aggregates.
 Each refusal is a `GraftError::NoGraftAnchor` or `UnsupportedOutputSquash`
