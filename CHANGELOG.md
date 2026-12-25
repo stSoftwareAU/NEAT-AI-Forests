@@ -181,6 +181,14 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Fixed
 
+- **A `HARD_TANH` behind an output clamp takes grafts.** The anchor walk refused
+  every point-wise squash behind a `MINIMUM`/`MAXIMUM` clamp, so a run on such
+  a creature could add nothing. NEAT-AI-Rebase v0.1.32 accepts `HARD_TANH`
+  there, because it is one more clamp on a sum that takes the correction as an
+  `IDENTITY`'s does. Grafts, refits, refinements and hidden-feature splits all
+  use that walk, so they work on such a creature again. Other squashes there are
+  still refused.
+
 - **Refinements no longer split on hidden neurons evaluated after their
   tree.** With `--hidden-features` and `--refine-leaves` both on, every hidden
   neuron ahead of the anchor was offered to every leaf. A refinement hangs under
