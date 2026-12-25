@@ -749,6 +749,7 @@ pub fn run_forests(
                     let refined = crate::refine::search_refinements(
                         &view,
                         &set,
+                        hidden_columns.as_ref(),
                         search_bins,
                         &cfg.training_data,
                         state.incumbent.creature.output,
@@ -3416,6 +3417,66 @@ pub(crate) mod tests {
         let w = exp.candidates.iter().find(|c| c.id == winner).unwrap();
         assert!(w.strategy.contains("+hidden"), "{}", w.strategy);
         assert_eq!(w.patch.root.hidden_sources(), vec!["sum".to_string()]);
+    }
+
+    /// A refinement hangs under a node of an existing tree, so it can only read
+    /// hidden neurons evaluated before that node. One evaluated after it, but
+    /// before the anchor, still serves a new tree at the anchor and is never
+    /// offered to the refinement, which NEAT-AI-core would refuse to place.
+    #[test]
+    fn refinements_never_split_on_a_neuron_evaluated_after_their_tree() {
+        use crate::patch::{Node, Provenance};
+        for sum_first in [true, false] {
+            let (_tmp, mut cfg) = hidden_step_fixture();
+            let mut planted = crate::graft::graft_patch(
+                &crate::hidden::fixtures::sum_creature(),
+                &Patch::new(0, Node::stump(0, 0.5, 0.0, 0.001), Provenance::default()),
+            )
+            .unwrap()
+            .creature;
+            let tree = planted
+                .neurons
+                .iter()
+                .position(|n| n.uuid.starts_with("forest-") && n.neuron_type == "hidden")
+                .unwrap();
+            let sum = planted
+                .neurons
+                .iter()
+                .position(|n| n.uuid == "sum")
+                .unwrap();
+            if (sum < tree) != sum_first {
+                planted.neurons.swap(sum, tree);
+            }
+            std::fs::write(
+                &cfg.creature,
+                neat_core::creature_to_json(&planted).unwrap(),
+            )
+            .unwrap();
+            cfg.refine_leaves = 2;
+            let r = run_forests(&cfg, &LocalMseScorer::new(), &CancelToken::new()).unwrap();
+            let lines = read_journal(&r.journal_path).unwrap();
+            let exp = lines
+                .iter()
+                .find_map(|l| match l {
+                    JournalLine::Experiment(e) => Some(e),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                exp.discarded.is_empty(),
+                "sum first: {sum_first}: {:?}",
+                exp.discarded
+            );
+            let splits_on_sum = |refinement: bool| {
+                exp.candidates.iter().any(|c| {
+                    c.patch.parent.is_some() == refinement
+                        && c.patch.root.hidden_sources() == ["sum"]
+                })
+            };
+            assert!(exp.candidates.iter().any(|c| c.patch.parent.is_some()));
+            assert!(splits_on_sum(false), "a new tree may read it either way");
+            assert_eq!(splits_on_sum(true), sum_first);
+        }
     }
 
     /// Issue #139 — `--hidden-features` is refused with `--enhancements`, and

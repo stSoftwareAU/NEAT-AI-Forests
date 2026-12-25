@@ -42,6 +42,7 @@ use neat_core::{CreatureExport, NeuronExport, SquashType, SynapseExport};
 use crate::bins::BinCache;
 use crate::candidates::Discovery;
 use crate::graft::{GraftError, output_uuid, resolve_anchor};
+use crate::hidden::HiddenColumns;
 use crate::histogram::{BinnedChunk, HistogramSet, MemorySource, SearchControls, search_stumps};
 use crate::patch::{Attach, BranchRole, Condition, Term};
 use crate::strategies::{SearchSet, for_each_set_row};
@@ -93,6 +94,8 @@ pub struct ForestView {
     leaf_of: Vec<[Option<usize>; 2]>,
     /// Indices of root nodes.
     roots: Vec<usize>,
+    /// Where each neuron is listed, which is the order they are evaluated in.
+    order: HashMap<String, usize>,
 }
 
 /// A node waiting to be read: its UUID, the node and side it hangs under,
@@ -193,7 +196,15 @@ impl ForestView {
             outward.entry(s.from_uuid.as_str()).or_default().push(s);
         }
         let anchor_is_if = anchor.squash == SquashType::If;
-        let mut view = Self::default();
+        let mut view = Self {
+            order: creature
+                .neurons
+                .iter()
+                .enumerate()
+                .map(|(i, n)| (n.uuid.clone(), i))
+                .collect(),
+            ..Self::default()
+        };
         let mut seen: HashSet<&str> = HashSet::new();
         // Roots, in the order the anchor lists its sources.
         let mut stack: Vec<Visit<'_>> = Vec::new();
@@ -337,6 +348,16 @@ impl ForestView {
         out
     }
 
+    /// `true` when a refinement of `leaf` can read `neuron`. The new `IF` is
+    /// listed after its sources and before the node it hangs under, so a neuron
+    /// listed after that node leaves it no forward-only position.
+    fn can_read(&self, leaf: &ExistingLeaf, neuron: &str) -> bool {
+        match (self.order.get(neuron), self.order.get(&leaf.attach.uuid)) {
+            (Some(source), Some(node)) => source < node,
+            _ => false,
+        }
+    }
+
     /// `true` when a record with `inputs` reaches `leaf`.
     pub fn reaches(&self, leaf: &ExistingLeaf, inputs: &[f32]) -> bool {
         self.path(leaf.node, leaf.attach.role == BranchRole::Positive)
@@ -475,12 +496,18 @@ pub fn rank_leaves<'a>(
 /// alone. A subtree's leaves are corrections in output space; the graft
 /// divides by the leaf's gain.
 ///
+/// `hidden` names the hidden-neuron columns appended to `set`, if any. They are
+/// eligible for a new tree at the anchor, but a leaf further up is offered only
+/// the ones evaluated before its own node.
+///
 /// # Errors
 ///
 /// A corpus read failure.
+#[allow(clippy::too_many_arguments)]
 pub fn search_refinements(
     view: &ForestView,
     set: &SearchSet,
+    hidden: Option<&HiddenColumns>,
     bins: &BinCache,
     training_dir: &Path,
     outputs: usize,
@@ -555,7 +582,18 @@ pub fn search_refinements(
     let threshold = set.threshold(bins);
     for (k, &l) in ranked.iter().enumerate() {
         let leaf = &view.leaves[l];
-        let source = subset(set, &members[k]);
+        // The set's columns this leaf may split on.
+        let columns: Vec<usize> = (0..set.features())
+            .filter(|&c| {
+                hidden
+                    .and_then(|h| h.uuid(set.feature_map[c]))
+                    .is_none_or(|neuron| view.can_read(leaf, neuron))
+            })
+            .collect();
+        let bins_per_feature: Vec<usize> = columns.iter().map(|&c| bins_per_feature[c]).collect();
+        let threshold = |c: usize, b: usize| threshold(columns[c], b);
+        let feature = |c: usize| set.feature_map[columns[c]];
+        let source = subset(set, &members[k], &columns);
         let notes = [
             format!(
                 "refine={}:{} leaf-depth={}",
@@ -570,7 +608,7 @@ pub fn search_refinements(
             .into_iter()
             .next()
         {
-            let mut d = Discovery::from_stump(&best, set.feature_map[best.feature], "cpu");
+            let mut d = Discovery::from_stump(&best, feature(best.feature), "cpu");
             d.strategy = "refine-stump".into();
             d.parent = Some(leaf.attach.clone());
             d.notes.extend(notes.iter().cloned());
@@ -590,7 +628,7 @@ pub fn search_refinements(
                 &source,
                 &bins_per_feature,
                 &threshold,
-                &|f| set.feature_map[f],
+                &feature,
                 &tree_controls,
                 None,
             )?
@@ -623,13 +661,14 @@ pub(crate) fn set_residuals(set: &SearchSet) -> (Vec<f32>, Vec<f32>) {
     (residual, weight)
 }
 
-/// The search set restricted to the rows at `positions` (ascending, set order).
-fn subset(set: &SearchSet, positions: &[usize]) -> MemorySource {
+/// The search set restricted to the rows at `positions` and to `columns` (both
+/// ascending, set order).
+fn subset(set: &SearchSet, positions: &[usize], columns: &[usize]) -> MemorySource {
     let nf = set.features();
     let mut chunk = BinnedChunk {
         records: 0,
-        features: nf,
-        bins: Vec::with_capacity(positions.len() * nf),
+        features: columns.len(),
+        bins: Vec::with_capacity(positions.len() * columns.len()),
         residual: Vec::with_capacity(positions.len()),
         weight: None,
         first_index: 0,
@@ -644,7 +683,12 @@ fn subset(set: &SearchSet, positions: &[usize]) -> MemorySource {
                 break;
             }
             let r = p - base;
-            chunk.bins.extend_from_slice(&c.bins[r * nf..(r + 1) * nf]);
+            let row = &c.bins[r * nf..(r + 1) * nf];
+            if columns.len() == nf {
+                chunk.bins.extend_from_slice(row);
+            } else {
+                chunk.bins.extend(columns.iter().map(|&k| row[k]));
+            }
             chunk.residual.push(c.residual[r]);
             let w = c.weight.as_ref().map_or(1.0, |w| w[r]);
             any_weight |= c.weight.is_some();
@@ -1121,6 +1165,7 @@ mod tests {
         let found = search_refinements(
             &view,
             &set,
+            None,
             &bins,
             tmp.path(),
             1,
@@ -1219,6 +1264,7 @@ mod tests {
             search_refinements(
                 &view,
                 &set,
+                None,
                 &bins,
                 tmp.path(),
                 1,

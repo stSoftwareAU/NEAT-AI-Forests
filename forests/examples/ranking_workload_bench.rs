@@ -490,7 +490,10 @@ fn refine_section(cli: &Cli) {
                 keep_label(leaves)
             ),
             || (),
-            |()| search_refinements(&view, &set, &fx.bins, fx.dir(), 1, 512, &controls).unwrap(),
+            |()| {
+                search_refinements(&view, &set, None, &fx.bins, fx.dir(), 1, 512, &controls)
+                    .unwrap()
+            },
             |o| {
                 format!(
                     "{} searched, {} discoveries",
@@ -654,6 +657,7 @@ fn full_section(cli: &Cli) {
             let out = search_refinements(
                 &view,
                 &tree_set,
+                None,
                 &fx.bins,
                 fx.dir(),
                 1,

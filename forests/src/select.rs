@@ -414,6 +414,7 @@ mod tests {
             let out = search_refinements(
                 &view,
                 &set,
+                None,
                 &world.bins,
                 world.tmp.path(),
                 1,
@@ -788,6 +789,7 @@ mod tests {
             let out = search_refinements(
                 &view,
                 &set,
+                None,
                 &world.bins,
                 world.tmp.path(),
                 1,
@@ -809,6 +811,7 @@ mod tests {
             let failed = search_refinements(
                 &view,
                 &set,
+                None,
                 &world.bins,
                 missing_training_dir,
                 1,
