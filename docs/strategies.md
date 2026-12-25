@@ -147,7 +147,9 @@ carry now, whether they reach an `IF` anchor as a typed pair or through the
    `--refine-max-depth`, and the most residual spread a constant cannot fit
    (`Σw·r² − (Σw·r)²/Σw`);
 3. runs the ordinary stump search, and the tree search where depth allows, on
-   the rows that reach each chosen leaf.
+   the rows that reach each chosen leaf. With `--hidden-features` on, a leaf is
+   offered only the hidden neurons listed before its own node, because the new
+   `IF` has to be listed between the two.
 
 The refinement is additive: the leaf keeps its constant edge and a child `IF`
 is added to the same branch sum of the parent, its outward edge carrying

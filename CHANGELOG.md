@@ -181,6 +181,15 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Fixed
 
+- **Refinements no longer split on hidden neurons evaluated after their
+  tree.** With `--hidden-features` and `--refine-leaves` both on, every hidden
+  neuron ahead of the anchor was offered to every leaf. A refinement hangs under
+  a node of an existing tree, so a neuron evaluated after that node left the new
+  `IF` no forward-only position; NEAT-AI-core refused the graft and the
+  candidate slot was wasted. `search_refinements` now takes the hidden columns
+  and offers each leaf only the neurons evaluated before its own node. New trees
+  at the anchor still see all of them.
+
 - **A non-finite residual is refused instead of persisting an unreadable
   sidecar (Issue #194).** A NaN or infinite target or incumbent output made
   `localMse` (and, for an output with no finite record, `min`/`max`)
