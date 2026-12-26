@@ -121,8 +121,8 @@ build → install → clean helper described above.
 every `stSoftwareAU/NEAT-AI-*` git-tag pin in the workspace manifests to that
 repository's newest release and re-locks `Cargo.lock`. A crates.io version that
 re-lock pulls in is held at the newest one at least 24 hours old; the family's
-own releases are never held. `--hold-fresh` applies the same hold to the weekly
-`cargo-upgrade.yml` refresh.
+own releases are never held. The weekly `cargo-upgrade.yml` refresh applies the
+same hold.
 
 The `version-increment` job of `ci.yml` runs
 [`scripts/sync-core-helpers.sh`](./scripts/sync-core-helpers.sh) to refresh both
