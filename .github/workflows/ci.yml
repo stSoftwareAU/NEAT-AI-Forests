@@ -8,7 +8,7 @@
 #                                          ├──► ci-required  (aggregator)
 #   shell-checks ──────────────────────────┤
 #   spell-check ───────────────────────────┤
-#   version-increment ─────────────────────┘
+#   version-increment ──► version-commit ──┘
 name: CI
 
 on:
@@ -162,7 +162,7 @@ jobs:
     # PR that lands code at an unchanged version ships nothing. Bump it here
     # when the author has not (Issue #45).
     #
-    # Three things happen here, in one job and one commit (Issue #105):
+    # Three things happen here, and ride one commit (Issue #105):
     #   1. Both copied NEAT-AI-core helpers — `scripts/runlib.sh` and
     #      `scripts/family-pins.sh` — are refreshed from core `Develop`.
     #   2. `scripts/family-pins.sh` moves the `neat-core` and `neat-ai-rebase`
@@ -172,23 +172,30 @@ jobs:
     #      built from, so it must not land at an unchanged version — carrying
     #      all three in one commit is what guarantees that.
     #
+    # The helpers are run as soon as they arrive from core `Develop`, before
+    # anyone here has reviewed them, so this job can only read the repository
+    # and is never given the push token. `version-commit` commits the patch.
+    #
     # Fork PRs are skipped: this workflow cannot push to a fork's branch, and a
     # skipped job counts as OK in `ci-required`. The bump then rides the
     # maintainer's own follow-up branch.
     if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
+    outputs:
+      changed: ${{ steps.change.outputs.changed }}
+      commit: ${{ steps.checkout.outputs.commit }}
+      message: ${{ steps.change.outputs.message }}
 
     steps:
       - name: Checkout PR branch
+        id: checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
         with:
-          ref: ${{ github.head_ref }}
+          # The commit this run is for, so a branch that moves while the run is
+          # queued cannot change what it executes.
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-          # The push token is never persisted into .git/config, where any later
-          # build script could read it; it is supplied per step instead.
           persist-credentials: false
 
       # `scripts/family-pins.sh` runs `cargo update`, so the toolchain is needed
@@ -200,7 +207,7 @@ jobs:
         # scripts/runlib.sh (core#680) and scripts/family-pins.sh (core#681) are
         # NEAT-AI-core's files; this repository only carries byte-identical
         # copies. Refreshing them here folds a stale copy into the same commit
-        # the bump below pushes. A fetch that fails fails the job rather than
+        # as the bump below. A fetch that fails fails the job rather than
         # shipping a copy nobody checked (Issues #104, #105).
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -211,11 +218,7 @@ jobs:
       # leaving a pin quietly stale (Issue #105).
       #
       # This step runs the file the step above just fetched from NEAT-AI-core
-      # `Develop` — the same trust boundary every fleet host already crosses by
-      # executing its copy of `runlib.sh`, and the same one NEAT-AI-Rebase's own
-      # version-increment job crosses. Nothing here widens it: the checkout does
-      # not persist credentials, the push token is supplied only to the commit
-      # step below, and the job's write scope is this PR branch.
+      # `Develop`, which is why the job holds no push token.
       - name: Move the family pins to the latest releases
         run: ./scripts/family-pins.sh
 
@@ -232,22 +235,16 @@ jobs:
       - name: Bump the crate version when this PR has not already
         env:
           BASE_REF: ${{ github.base_ref }}
-          PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH || secrets.GITHUB_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
-          remote="https://x-access-token:${PUSH_TOKEN}@github.com/${REPOSITORY}.git"
-          git fetch --no-tags "$remote" "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
           git show "origin/${BASE_REF}:forests/Cargo.toml" > "${RUNNER_TEMP}/base-Cargo.toml"
           base="$(./scripts/auto-version.sh --print "${RUNNER_TEMP}/base-Cargo.toml")"
           ./scripts/auto-version.sh forests/Cargo.toml "$base" Cargo.lock
 
-      - name: Commit and push the sync, the pins and the bump
+      - name: Prepare the sync, the pins and the bump for the commit job
+        id: change
         env:
           BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.head_ref }}
-          PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH || secrets.GITHUB_TOKEN }}
-          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           SYNCED_PATHS=(
@@ -288,12 +285,67 @@ jobs:
             message="${message}${separator}${part}"
             separator=", "
           done
+          git diff --binary -- "${SYNCED_PATHS[@]}" >"${RUNNER_TEMP}/change.patch"
+          {
+            echo "changed=true"
+            echo "message=${message}"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Hand the change to the commit job
+        if: steps.change.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: version-increment
+          path: ${{ runner.temp }}/change.patch
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # Holds the push token, so it runs none of the scripts above: it takes their
+  # patch, limited to the files that job may change, and commits it.
+  version-commit:
+    name: Commit the Version Increment
+    needs: version-increment
+    if: needs.version-increment.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout the patched commit
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
+        with:
+          ref: ${{ needs.version-increment.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the patch
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: version-increment
+          path: ${{ runner.temp }}/version-increment
+
+      - name: Commit and push the sync, the pins and the bump
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          MESSAGE: ${{ needs.version-increment.outputs.message }}
+          PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH || secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git apply --index \
+            --include=forests/Cargo.toml \
+            --include=Cargo.lock \
+            --include=scripts/runlib.sh \
+            --include=scripts/family-pins.sh \
+            --include=scripts/cargo-build-cleanup.sh \
+            "${RUNNER_TEMP}/version-increment/change.patch"
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add -- "${SYNCED_PATHS[@]}"
-          git commit -m "${message}"
+          git commit -m "${MESSAGE}"
           git push "https://x-access-token:${PUSH_TOKEN}@github.com/${REPOSITORY}.git" \
-            "HEAD:${HEAD_REF}"
+            "HEAD:refs/heads/${HEAD_REF}"
 
   shell-checks:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -365,7 +417,7 @@ jobs:
           persist-credentials: false
 
       - name: Install codespell
-        run: pip install --user codespell
+        run: pip install --user --require-hashes -r .github/requirements/codespell-requirements.txt
 
       - name: Run codespell preflight
         run: ./scripts/spell-check.sh
@@ -373,7 +425,7 @@ jobs:
   ci-required:
     name: CI Required Checks
     needs:
-      [validation, quality, security, shell-checks, spell-check, version-increment]
+      [validation, quality, security, shell-checks, spell-check, version-increment, version-commit]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -386,6 +438,7 @@ jobs:
           SHELL_CHECKS_RESULT: ${{ needs.shell-checks.result }}
           SPELL_CHECK_RESULT: ${{ needs.spell-check.result }}
           VERSION_INCREMENT_RESULT: ${{ needs.version-increment.result }}
+          VERSION_COMMIT_RESULT: ${{ needs.version-commit.result }}
         run: |
           set -euo pipefail
           fail=0
@@ -404,6 +457,7 @@ jobs:
           check "shell-checks" "$SHELL_CHECKS_RESULT"
           check "spell-check"  "$SPELL_CHECK_RESULT"
           check "version-increment" "$VERSION_INCREMENT_RESULT"
+          check "version-commit" "$VERSION_COMMIT_RESULT"
           if [[ "$fail" -ne 0 ]]; then
             echo "One or more gating jobs did not succeed — blocking merge." >&2
             exit 1
