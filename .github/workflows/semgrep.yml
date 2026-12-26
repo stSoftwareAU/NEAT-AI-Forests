@@ -13,6 +13,10 @@ name: Semgrep
 #   `semgrep ci` refuses `--config` when that token is set, so configuring the
 #   secret would stop the scan.
 #
+# Why --no-suppress-errors?
+#   `semgrep ci` exits 0 by default when Semgrep itself fails, so a scan that
+#   crashed would pass. The flag makes that failure fail the job.
+#
 # Why pin the container by digest?
 #   * Reproducibility — a given PR always runs the same scanner build,
 #     so rule updates never silently change PR-gating behaviour.
@@ -68,4 +72,4 @@ jobs:
           persist-credentials: false
 
       - name: Run Semgrep
-        run: semgrep ci --config p/default
+        run: semgrep ci --config p/default --no-suppress-errors
