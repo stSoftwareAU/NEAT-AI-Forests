@@ -7,6 +7,9 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Security
 
+- **A crashed Semgrep scan now fails its check (NEAT-AI#4425).** `semgrep ci`
+  exits 0 by default when Semgrep itself fails, so the check could pass without a
+  completed scan. `semgrep.yml` now passes `--no-suppress-errors`.
 - **Bot jobs no longer run scripts beside a push credential.** The
   `version-increment` job runs the NEAT-AI-core helpers it has just fetched, so
   it can now only read the repository; a separate `version-commit` job holds the
