@@ -44,8 +44,12 @@ jobs:
       - name: cargo upgrade (compatible) and cargo update
         run: |
           set -euo pipefail
+          cp Cargo.lock "$RUNNER_TEMP/Cargo.lock.before"
           cargo upgrade --incompatible=ignore --pinned=ignore
           cargo update
+          # A crates.io version under 24 hours old may be pulled before anyone
+          # else has looked at it, so it goes back to the newest older one.
+          ./scripts/family-pins.sh --hold-fresh "$RUNNER_TEMP/Cargo.lock.before"
           git diff --stat -- Cargo.toml forests/Cargo.toml Cargo.lock || true
 
       - name: Create pull request

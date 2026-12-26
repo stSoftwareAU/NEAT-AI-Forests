@@ -5,6 +5,17 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Bot jobs no longer run scripts beside a push credential.** The
+  `version-increment` job runs the NEAT-AI-core helpers it has just fetched, so
+  it can now only read the repository; a separate `version-commit` job holds the
+  push token and commits the patch, limited to the files the bump may change.
+  Semgrep no longer receives a token it never used, codespell is installed from
+  a hash-pinned requirements file, and a crates.io version under 24 hours old is
+  held back by the pin move and the weekly dependency refresh. The family's own
+  releases are never held.
+
 ### Added
 
 - **Support-aware leaf shrinkage (Issue #202).** `--leaf-shrinkage off|bayes`

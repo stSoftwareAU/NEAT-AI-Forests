@@ -119,7 +119,10 @@ build → install → clean helper described above.
 [`scripts/family-pins.sh`](./scripts/family-pins.sh)
 ([core#681](https://github.com/stSoftwareAU/NEAT-AI-core/issues/681)) — moves
 every `stSoftwareAU/NEAT-AI-*` git-tag pin in the workspace manifests to that
-repository's newest release and re-locks `Cargo.lock`.
+repository's newest release and re-locks `Cargo.lock`. A crates.io version that
+re-lock pulls in is held at the newest one at least 24 hours old; the family's
+own releases are never held. `--hold-fresh` applies the same hold to the weekly
+`cargo-upgrade.yml` refresh.
 
 The `version-increment` job of `ci.yml` runs
 [`scripts/sync-core-helpers.sh`](./scripts/sync-core-helpers.sh) to refresh both
@@ -128,9 +131,12 @@ copies, then `scripts/family-pins.sh` to move the pins, then
 the bump, so a moved pin can never reach the PR at an unchanged crate version.
 A read that fails, comes back empty or comes back as something that is not a
 bash script reds the job rather than shipping an unchecked copy (Issue #104),
-and a pin that cannot be resolved reds it too (Issue #105). That job cannot push
-to a fork, so it is skipped on fork PRs exactly as the version bump is; a fork's
-copies and pins are refreshed when the maintainer's own branch runs it.
+and a pin that cannot be resolved reds it too (Issue #105). The copies run
+before anyone here has reviewed them, so that job can only read the repository;
+the `version-commit` job holds the push token and commits the patch it hands
+over, without running any of it. Neither can push to a fork, so both are skipped
+on fork PRs; a fork's copies and pins are refreshed when the maintainer's own
+branch runs it.
 
 ```mermaid
 flowchart LR
@@ -936,9 +942,9 @@ markdownlint, actionlint, cargo-deny, `cargo fmt --check`, clippy with
 The unattended machines rebuild the binary only when the crate version changes,
 so every PR must leave `forests/Cargo.toml` ahead of the base branch. CI's
 `version-increment` job does that for you: `scripts/auto-version.sh` bumps the
-patch — in the manifest and in `Cargo.lock` — and pushes the bump back onto the
-PR branch. Bump the version yourself (a minor or major, say) and the job leaves
-it alone; let it slip behind the base branch and the job fails rather than
+patch — in the manifest and in `Cargo.lock` — and `version-commit` pushes the
+bump back onto the PR branch. Bump the version yourself (a minor or major, say)
+and the job leaves it alone; let it slip behind the base branch and the job fails rather than
 shipping a version the machines have already built.
 
 ```mermaid
