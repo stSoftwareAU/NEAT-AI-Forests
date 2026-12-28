@@ -1,37 +1,10 @@
+# Semgrep SAST scan on every pull request.
+#
+# The scan and its one pinned Semgrep version are NEAT-AI-core's composite
+# action, shared by the whole family (NEAT-AI-core#1106): what it scans, why it
+# runs without SEMGREP_APP_TOKEN and how a crashed scan fails the job are
+# explained there. A new Semgrep version arrives as a bump of the pin below.
 name: Semgrep
-
-# Semgrep SAST scanning gate for pull requests (Issue #47).
-#
-# Why the container path?
-#   We run Semgrep via the official `semgrep/semgrep` container — upstream's
-#   recommended PR-scan integration — as the equivalent of the
-#   semgrep/semgrep-action GitHub Action. Both execute
-#   `semgrep ci --config <ruleset>`; the container path simply runs the CLI
-#   directly inside the pinned image instead of through the action wrapper.
-#
-# Why no SEMGREP_APP_TOKEN?
-#   `semgrep ci` refuses `--config` when that token is set, so configuring the
-#   secret would stop the scan.
-#
-# Why --no-suppress-errors?
-#   `semgrep ci` exits 0 by default when Semgrep itself fails, so a scan that
-#   crashed would pass. The flag makes that failure fail the job.
-#
-# Why pin the container by digest?
-#   * Reproducibility — a given PR always runs the same scanner build,
-#     so rule updates never silently change PR-gating behaviour.
-#   * Supply-chain hygiene — Docker tags are mutable (an attacker who
-#     compromises the `semgrep/semgrep` namespace could re-push the tag
-#     to point at a malicious image). The `sha256:` digest is immutable
-#     and prevents that silent substitution (Issue #102).
-#   * Transparency — bumping Semgrep is an explicit, reviewable change to
-#     the tag, the digest and the version-label comment below.
-#
-# Bump protocol: look up the upstream digest for the new release
-# (`docker buildx imagetools inspect semgrep/semgrep:<version>` or the
-# Docker Hub tag page), update the `:<version>` tag, the digest AND the
-# version-label comment in lockstep, and record the upstream changelog
-# highlights in the PR that does the bump.
 
 on:
   pull_request:
@@ -55,21 +28,6 @@ jobs:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Semgrep SAST Scanning
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    container:
-      # Pinned Semgrep release. Equivalent to `uses: semgrep/semgrep-action@v1`.
-      # Tag + digest pin: semgrep/semgrep 1.86.0 multi-arch manifest, frozen
-      # 2026-05-18. Docker tags are mutable; the sha256 digest is not
-      # (Issue #102). The tag lets Renovate/Dependabot key bumps; Docker
-      # pulls by the digest (Issue #118).
-      image: semgrep/semgrep:1.86.0@sha256:a9ea2d5621c29d815d90c2a3b2f9571da8972ef4ff855c9e4902681730240e35
+    timeout-minutes: 20
     steps:
-      - name: Checkout code
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd  # v5
-        with:
-          # No step in this job pushes back or fetches a private submodule, so
-          # the GITHUB_TOKEN need not be written to .git/config (Issue #389).
-          persist-credentials: false
-
-      - name: Run Semgrep
-        run: semgrep ci --config p/default --no-suppress-errors
+      - uses: stSoftwareAU/NEAT-AI-core/.github/actions/semgrep@02b576d512f8c638f9839d4ab398fdd2267a1e5b  # v0.48.5
