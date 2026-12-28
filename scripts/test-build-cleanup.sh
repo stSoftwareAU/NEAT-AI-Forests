@@ -51,6 +51,10 @@ for outcome in success failure shared; do
   for script in "$ROOT"/scripts/*.sh; do
     printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/scripts/$(basename "$script")"
   done
+  # A sibling may run Python gates as well (Lamarck's CI gating check).
+  for script in "$ROOT"/scripts/*.py; do
+    [ ! -f "$script" ] || printf '# Stub.\n' > "$repo/scripts/$(basename "$script")"
+  done
   if [ -f "$ROOT/scripts/cargo-build-cleanup.sh" ]; then
     cp "$ROOT/scripts/cargo-build-cleanup.sh" "$repo/scripts/"
   fi
