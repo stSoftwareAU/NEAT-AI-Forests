@@ -61,6 +61,10 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **The bot's commit goes through core's shared `bot-push` action
+  (NEAT-AI-core#1105).** `version-commit` had its own copy of the commit and
+  push. A refused push still fails the job, and the commit is now rebased onto
+  anything that reached the branch meanwhile.
 - **Dependabot moves the Markdown lint pin to each core release
   (NEAT-AI-core#1081).** The new `.github/dependabot.yml` runs the
   `github-actions` updater weekly, allowed only NEAT-AI-core, with no cooldown
