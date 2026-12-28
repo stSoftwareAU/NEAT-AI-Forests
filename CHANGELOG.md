@@ -65,6 +65,11 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **The bot's commit goes through core's shared `bot-push` action
+  (NEAT-AI-core#1105).** `version-commit` had its own copy of the commit and
+  push. A refused push still fails the job, and the commit is now rebased onto
+  anything that reached the branch meanwhile.
+
 - **The scorer is compared with stored TypeScript scores (Issue #210).**
   `forests/tests/ts_parity.rs` ran NEAT-AI's TypeScript scorer through Deno
   beside `rust_scorer`. The TypeScript package is being retired, so its scores
