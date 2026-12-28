@@ -7,6 +7,10 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Security
 
+- **The Semgrep scan is now NEAT-AI-core's shared one (NEAT-AI-core#1106).**
+  `semgrep.yml` calls core's action, so the whole family runs one pinned Semgrep
+  version (now 1.175.0) and Dependabot moves it. A Docker Hub
+  outage no longer fails the check: the same version is installed from PyPI.
 - **CodeQL scans PRs into milestone branches (NEAT-AI-Discovery#2651).**
   `codeql.yml` ran only on PRs into `Develop`, so a milestone's sub-issue PRs
   were first scanned at the rollup. Its filter now includes `milestone/*`.
