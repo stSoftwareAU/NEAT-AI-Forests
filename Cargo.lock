@@ -344,7 +344,7 @@ dependencies = [
 
 [[package]]
 name = "neat_ai_forests"
-version = "0.1.93"
+version = "0.1.94"
 dependencies = [
  "clap",
  "neat-ai-rebase",
