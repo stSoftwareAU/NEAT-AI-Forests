@@ -134,7 +134,9 @@ bash script reds the job rather than shipping an unchecked copy (Issue #104),
 and a pin that cannot be resolved reds it too (Issue #105). The copies run
 before anyone here has reviewed them, so that job can only read the repository;
 the `version-commit` job holds the push token and commits the patch it hands
-over, without running any of it. Neither can push to a fork, so both are skipped
+over through
+core's shared [`bot-push`](https://github.com/stSoftwareAU/NEAT-AI-core/tree/Develop/.github/actions/bot-push) action,
+without running any of it. Neither can push to a fork, so both are skipped
 on fork PRs; a fork's copies and pins are refreshed when the maintainer's own
 branch runs it.
 
