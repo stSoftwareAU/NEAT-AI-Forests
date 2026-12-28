@@ -45,7 +45,8 @@ From `/src`: `cargo test --workspace --all-features` runs the suite.
 `forests/src/graft.rs` exposes small fixture creatures and
 `corpus::write_bin_file` writes a corpus; `target/debug/neat_ai_forests --help`
 lists the subcommands. `rust_scorer` is on `PATH` when its optional install
-succeeded; `forests/tests/ts_parity.rs` also needs Deno and skips without it.
+succeeded; `forests/tests/real_scorer.rs` and `forests/tests/stored_scores.rs`
+skip without it.
 
 ## How you rate severity
 

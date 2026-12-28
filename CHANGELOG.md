@@ -65,6 +65,17 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Changed
 
+- **The scorer is compared with stored TypeScript scores (Issue #210).**
+  `forests/tests/ts_parity.rs` ran NEAT-AI's TypeScript scorer through Deno
+  beside `rust_scorer`. The TypeScript package is being retired, so its scores
+  and errors were taken once, from release 9.1.112, and stored in
+  `forests/tests/fixtures/typescript-scores.json`.
+  `forests/tests/stored_scores.rs` holds `rust_scorer` to them within `1e-6`
+  for the same 19 creatures, and `scripts/ts-parity.sh` is gone. CI now builds
+  `rust_scorer` at a pinned commit, so these tests and
+  `forests/tests/real_scorer.rs` run there instead of skipping, and a
+  `NEAT_SCORER_BIN` that names no file fails them.
+
 - **Dependabot moves the Markdown lint pin to each core release
   (NEAT-AI-core#1081).** The new `.github/dependabot.yml` runs the
   `github-actions` updater weekly, allowed only NEAT-AI-core, with no cooldown
