@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTFLAGS: "-D warnings"
+      # The NEAT-AI-scorer commit the scorer tests run against (Issue #210).
+      SCORER_COMMIT: 6eb06eb8b7fc008203b58317f06e9acd579847ea
 
     steps:
       - name: Checkout code
@@ -83,11 +85,34 @@ jobs:
             -D clippy::filter_next \
             -D clippy::collapsible_if
 
+      # The scorer has no release tags, so its commit is the pin. The key names
+      # that commit, so a restored binary is always the pinned one.
+      - name: Cache rust_scorer
+        id: scorer
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae  # v5
+        with:
+          path: ~/.cache/rust_scorer
+          key: ${{ runner.os }}-rust-scorer-${{ env.SCORER_COMMIT }}-${{ hashFiles('rust-toolchain.toml') }}
+
+      # A debug build: the tests score a few thousand records, and the scorer's
+      # release profile (fat LTO) takes far longer to compile than it saves.
+      - name: Build rust_scorer
+        if: steps.scorer.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cargo install --locked --debug \
+            --git https://github.com/stSoftwareAU/NEAT-AI-scorer \
+            --rev "$SCORER_COMMIT" --root "$HOME/.cache/rust_scorer" rust_scorer
+
       - name: Build workspace
         run: cargo build --workspace
 
+      # With NEAT_SCORER_BIN set, the scorer tests run or fail; none can skip.
       - name: Run tests
-        run: cargo test --workspace --all-features --verbose -- --test-threads=2
+        run: |
+          set -euo pipefail
+          export NEAT_SCORER_BIN="$HOME/.cache/rust_scorer/bin/rust_scorer"
+          cargo test --workspace --all-features --verbose -- --test-threads=2
 
       - name: Build documentation
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps

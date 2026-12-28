@@ -23,9 +23,12 @@ pinned version out of `Cargo.lock` and fails on an unhandled breaking bump.
 - `shellcheck`, `codespell` (`pip install --user codespell`),
   `cargo install cargo-deny --locked`; optionally `markdownlint-cli2` and
   `actionlint` (CI runs them regardless).
-- For `forests/tests/real_scorer.rs`: a built `rust_scorer` at
-  `../NEAT-AI-scorer/target/release/rust_scorer` or `NEAT_SCORER_BIN=…`.
-  The tests print a skip notice and pass when it is absent.
+- For `forests/tests/real_scorer.rs` and `forests/tests/stored_scores.rs`: a
+  built `rust_scorer` at `../NEAT-AI-scorer/target/release/rust_scorer` or
+  `NEAT_SCORER_BIN=…`. The tests print a skip notice and pass when it is
+  absent, but fail when `NEAT_SCORER_BIN` names no file. CI builds the
+  NEAT-AI-scorer commit pinned as `SCORER_COMMIT` in
+  `.github/workflows/ci.yml` and always runs them.
 - For the `gpu` feature: a native wgpu adapter (Metal on macOS). The parity
   test skips without one.
 

@@ -1,0 +1,25 @@
+{
+  "package": "@stsoftware/neat-ai",
+  "version": "9.1.112",
+  "cases": [
+    {"name": "if-base", "score": 0.9633699074094266, "error": 0.03662999693870554, "synapses": 3},
+    {"name": "if-stump", "score": 0.9999994860994663, "error": 3.440303597557204e-17, "synapses": 9},
+    {"name": "if-deep", "score": 0.9397842018339101, "error": 0.0602149961417911, "synapses": 18},
+    {"name": "mlp-base", "score": -0.1401901632792247, "error": 1.1401897132792247, "synapses": 15},
+    {"name": "mlp-deep", "score": -0.18235153836972012, "error": 1.1823503393697201, "synapses": 29},
+    {"name": "if-stump-per-patch", "score": 0.9999994860994663, "error": 3.440303597557204e-17, "synapses": 9},
+    {"name": "mlp-two", "score": -0.16481682031242922, "error": 1.1648154683124292, "synapses": 34},
+    {"name": "if-typed-pair", "score": 0.9683694883024532, "error": 0.031629997797013185, "synapses": 9},
+    {"name": "clamp-base", "score": 0.07417901101076546, "error": 0.9258206909284874, "synapses": 7},
+    {"name": "clamp-stump", "score": 0.08655035228062315, "error": 0.9134488741282561, "synapses": 13},
+    {"name": "clamp-deep", "score": 0.014075747648858982, "error": 0.9859231960988051, "synapses": 22},
+    {"name": "if-refined-twice", "score": 0.9535159172641531, "error": 0.04648299757563343, "synapses": 26},
+    {"name": "clamp-refined-twice", "score": 0.05308862396924708, "error": 0.9469100396936209, "synapses": 30},
+    {"name": "if-refitted", "score": 0.977208447739495, "error": 0.02279059917639308, "synapses": 23},
+    {"name": "clamp-refitted", "score": 0.06563068784954368, "error": 0.9343680932845818, "synapses": 27},
+    {"name": "mlp-hidden-split", "score": -0.14237668290060937, "error": 1.1423755039006094, "synapses": 27},
+    {"name": "if-linear-leaves", "score": 0.8856013697020323, "error": 0.11439794990671899, "synapses": 16},
+    {"name": "clamp-linear-leaves", "score": 0.1160799568328172, "error": 0.8839190894158486, "synapses": 20},
+    {"name": "mlp-two-per-patch", "score": -0.1648171203124292, "error": 1.1648154683124292, "synapses": 34}
+  ]
+}
