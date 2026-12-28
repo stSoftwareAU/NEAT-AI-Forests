@@ -1,5 +1,12 @@
-#!/bin/bash
-# spell-check.sh — local codespell preflight that mirrors CI (Issue #22).
+#!/usr/bin/env bash
+# spell-check.sh — local codespell preflight that mirrors CI.
+#
+# COPY CONTRACT (Issue #1001): this file has one home — `scripts/spell-check.sh`
+# on NEAT-AI-core `Develop`. Every NEAT-AI family repository copies it
+# byte-for-byte into its own `scripts/spell-check.sh`; behaviour changes are made
+# *here* and re-copied outward, never edited downstream. Each repository keeps
+# its own `.codespellrc`. See README.md → "Canonical family scripts
+# (Issue #1001)"; gate: `tests/scripts/spell_check.bats`.
 #
 # Runs codespell against the repository using the shared `.codespellrc`
 # configuration so contributors can reproduce the CI spell-check job before
@@ -24,7 +31,7 @@ Runs codespell against <dir> (default: repository root) using the shared
 
   pip install --user codespell
 
-See the "Spell check" section in README.md for the full contributor workflow.
+The ignore list lives in each repository's .codespellrc.
 USAGE
 }
 
@@ -97,7 +104,7 @@ echo "📝 Running codespell on: $ROOT"
 (
   cd "$ROOT"
   if ! codespell; then
-    echo "codespell: typos detected — fix the reported words or curate the ignore list in .codespellrc (see README 'Spell check' section)." >&2
+    echo "codespell: typos detected — fix the reported words or curate the ignore list in .codespellrc." >&2
     exit 1
   fi
 )
