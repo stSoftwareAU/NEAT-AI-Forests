@@ -41,7 +41,7 @@ path = "src/lib.rs"
 neat-core = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.48.2" }
 # Cancel signals, the run logger and the scorer runner. It does not depend on
 # `neat-core`, so its tag may run ahead of the one above.
-neat-cli = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.50.2" }
+neat-cli = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.50.3" }
 # Producer side of population re-entry: `PatchLog` files each accepted patch as
 # a v1 enhancement so Rebase can graft it onto a freshly fetched champion
 # (stSoftwareAU/NEAT-AI-Rebase#65).
