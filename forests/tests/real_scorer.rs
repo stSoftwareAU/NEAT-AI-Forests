@@ -1,9 +1,11 @@
 //! Integration with the real NEAT-AI-scorer binary (Issues #2, #7, #9, #10).
 //!
 //! These tests locate `rust_scorer` via `NEAT_SCORER_BIN`, then the sibling
-//! `../../NEAT-AI-scorer/target/release/rust_scorer`, then `$PATH`. When no
-//! binary is available they print a skip notice and pass — CI for this repo
-//! checks out NEAT-AI-core but not a built scorer.
+//! `../../NEAT-AI-scorer/target/release/rust_scorer`, then `$PATH`. CI builds one
+//! and sets the variable. When no binary is available they print a skip notice
+//! and pass; a variable that names no file fails.
+
+mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,27 +29,9 @@ use neat_ai_forests::{CancelToken, establish_baseline, run_forests};
 use neat_core::training_data::TrainingDataConfig;
 use neat_core::{IfNodeSpec, graft_if_node};
 
-fn scorer_binary() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("NEAT_SCORER_BIN") {
-        let p = PathBuf::from(p);
-        return p.is_file().then_some(p);
-    }
-    let sibling = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../NEAT-AI-scorer/target/release/rust_scorer");
-    if sibling.is_file() {
-        return Some(sibling);
-    }
-    Command::new("rust_scorer")
-        .arg("--help")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|_| PathBuf::from("rust_scorer"))
-}
-
 macro_rules! require_scorer {
     () => {
-        match scorer_binary() {
+        match common::scorer_binary() {
             Some(p) => p,
             None => {
                 eprintln!("skipping: no rust_scorer binary (set NEAT_SCORER_BIN)");

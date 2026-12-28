@@ -229,8 +229,9 @@ no inward links), (c) contain no repeated `(from, to)` pair, and (d) satisfy
 `neat_core::creature_validate` — the shared definition of a valid creature
 (#39, see [architecture.md](architecture.md#creature-validation)). Anything
 else fails closed before the scorer is involved. Parity between `rust_scorer`
-and the TypeScript `Creature.scoreDir` was checked by hand on stump / depth-2 /
-oblique fixtures (agreement to 1e-7); see Forests issue on automating it.
+and the TypeScript `Creature.scoreDir` is held to `1e-6` on stump / depth-2 /
+oblique and later fixtures by `forests/tests/stored_scores.rs`, against scores
+stored from one TypeScript release (#210).
 
 Pre-existing neurons and synapses are never edited or removed, and their
 relative order is preserved. Their *position* in the list can move: the result
