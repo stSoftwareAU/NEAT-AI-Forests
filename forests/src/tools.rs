@@ -11,7 +11,7 @@ use crate::baseline::establish_baseline;
 use crate::candidates::{CandidateConfig, generate_candidates};
 use crate::config::ForestsConfig;
 use crate::corpus::corpus_info;
-use crate::incumbent::{load_incumbent, now_unix};
+use crate::incumbent::{Incumbent, now_unix};
 use crate::journal::{CandidateRecord, ExperimentRecord, JournalLine, append_journal_line};
 use crate::log;
 use crate::promote::{PromoteConfig, resolve_exact_ranking, screen_and_promote};
@@ -26,7 +26,7 @@ pub fn export_matrix(
     max_records: u64,
     out: &Path,
 ) -> Result<(), String> {
-    let incumbent = load_incumbent(&cfg.creature).map_err(|e| e.to_string())?;
+    let incumbent = Incumbent::load(&cfg.creature).map_err(|e| e.to_string())?;
     if output >= incumbent.creature.output {
         return Err(format!(
             "--output {output} >= creature output width {}",
@@ -82,7 +82,7 @@ pub fn import_xgboost(
     cfg.validate()?;
     let exact_ranking =
         resolve_exact_ranking(cfg.ranking_mode, scorer).map_err(|e| e.to_string())?;
-    let incumbent = load_incumbent(&cfg.creature).map_err(|e| e.to_string())?;
+    let incumbent = Incumbent::load(&cfg.creature).map_err(|e| e.to_string())?;
     let tcfg = TrainingDataConfig::new(incumbent.creature.input, incumbent.creature.output);
     let corpus = corpus_info(&cfg.training_data, &tcfg)?;
     let text =
@@ -353,8 +353,8 @@ mod tests {
             .unwrap();
         assert_eq!(winner.exact_rank, Some(1));
         assert_eq!(winner.full_delta, e.improvement);
-        let best = crate::incumbent::load_incumbent(&cfg.output_dir.join("best.json")).unwrap();
-        let original = crate::incumbent::load_incumbent(&cfg.creature).unwrap();
+        let best = Incumbent::load(&cfg.output_dir.join("best.json")).unwrap();
+        let original = Incumbent::load(&cfg.creature).unwrap();
         assert!(best.creature.neurons.len() > original.creature.neurons.len());
         // Issue #177: the imported condition is on the run's grid and tagged.
         let q = winner.patch.provenance.quantise.clone().unwrap();

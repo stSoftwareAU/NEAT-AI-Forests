@@ -305,6 +305,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "neat-cli"
+version = "0.47.19"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.47.19#025b38bf8c62940faed6741cd501ae53e5584928"
+dependencies = [
+ "serde",
+ "serde_json",
+ "signal-hook",
+]
+
+[[package]]
 name = "neat-compact-f32"
 version = "0.47.19"
 source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.47.19#025b38bf8c62940faed6741cd501ae53e5584928"
@@ -323,16 +333,15 @@ dependencies = [
 
 [[package]]
 name = "neat_ai_forests"
-version = "0.1.91"
+version = "0.1.92"
 dependencies = [
  "clap",
  "neat-ai-rebase",
+ "neat-cli",
  "neat-core",
  "rand",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "signal-hook",
  "tempfile",
 ]
 

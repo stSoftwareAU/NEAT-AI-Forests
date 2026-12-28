@@ -5,13 +5,20 @@
 //! and prints one JSON object keyed by creature file stem. Any failure —
 //! non-zero exit, malformed JSON, missing `baseline` entry, non-finite score —
 //! is an error. Nothing here ever guesses a score.
+//!
+//! Running the binary and parsing its output belong to `neat_cli::scorer` in
+//! NEAT-AI-core (NEAT-AI-core#1104). The reserved flags, the cohort contract
+//! and the full-corpus checks belong here.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+
+use neat_cli::scorer as core_scorer;
+pub use neat_cli::scorer::{ScoreResult, ScorerMode};
 
 /// How the scorer executed an exact cohort request (its documented stderr contract).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,63 +40,6 @@ pub struct CohortScores {
     pub scores: BTreeMap<String, ScoreResult>,
     /// Hosted or documented fallback.
     pub execution: CohortExecution,
-}
-
-/// One scorer result. `score` is the acceptance metric — **larger is better**.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ScoreResult {
-    /// `1 - error - complexityPenalty - versionPenalty`.
-    pub score: f64,
-    /// Mean cost over scored records.
-    pub error: f64,
-    /// Structural penalty (includes `3e-9` per `IF` neuron).
-    #[serde(default)]
-    pub complexity_penalty: f64,
-    /// Records scored (the sampled count in sample mode).
-    #[serde(default)]
-    pub record_count: u64,
-    /// Sample rate when the scorer ran in sample mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sample_rate: Option<f64>,
-    /// Scorer-reported backend label (`cpu-fallback`, `metal`, …).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gpu_backend: Option<String>,
-    /// Scorer-reported cost function name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_name: Option<String>,
-    /// Scorer wall time in seconds.
-    #[serde(default, rename = "timeTaken")]
-    pub time_taken: f64,
-}
-
-/// How the scorer is asked to run.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ScorerMode {
-    /// Full canonical corpus — the only authoritative mode.
-    Full,
-    /// Record sub-sampling — a cheap, explicitly non-authoritative screen.
-    Sample {
-        /// Rate in `(0, 1)`.
-        rate: f64,
-        /// Stride phase so successive screens see different records.
-        phase: u64,
-    },
-}
-
-impl ScorerMode {
-    /// `true` only for [`ScorerMode::Full`].
-    pub fn is_authoritative(self) -> bool {
-        matches!(self, Self::Full)
-    }
-
-    /// Label used in the journal.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::Sample { .. } => "sample",
-        }
-    }
 }
 
 /// Scorer failure — always fail closed.
@@ -128,6 +78,19 @@ impl fmt::Display for ScorerError {
 }
 
 impl std::error::Error for ScorerError {}
+
+impl From<core_scorer::ScorerError> for ScorerError {
+    fn from(e: core_scorer::ScorerError) -> Self {
+        use core_scorer::ScorerError as Core;
+        match e {
+            Core::Spawn(m) => Self::Spawn(m),
+            Core::Failed { status, stderr } => Self::Failed { status, stderr },
+            Core::Malformed(m) => Self::Malformed(m),
+            Core::MissingBaseline => Self::MissingBaseline,
+            Core::NonFinite(k) => Self::NonFinite(k),
+        }
+    }
+}
 
 /// Scores a directory of creature JSON files in one corpus pass.
 pub trait DirectoryScorer {
@@ -176,30 +139,12 @@ impl ExternalScorer {
         }
     }
 
-    fn run(&self, cmd: &mut Command) -> Result<Output, ScorerError> {
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::log::flush();
-        let out = cmd
-            .output()
-            .map_err(|e| ScorerError::Spawn(format!("{}: {e}", self.binary.display())))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let tail: String = stderr
-                .chars()
-                .rev()
-                .take(2000)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            return Err(ScorerError::Failed {
-                status: out.status.to_string(),
-                stderr: tail.trim().to_string(),
-            });
+    /// Core's runner for this binary and these arguments.
+    fn runner(&self) -> core_scorer::ExternalScorer {
+        core_scorer::ExternalScorer {
+            binary: self.binary.clone(),
+            extra_args: self.extra_args.clone(),
         }
-        Ok(out)
     }
 
     fn invoke(
@@ -207,8 +152,7 @@ impl ExternalScorer {
         creatures: &Path,
         training: &Path,
         mode: ScorerMode,
-        cohort: bool,
-    ) -> Result<Output, ScorerError> {
+    ) -> Result<core_scorer::ScorerRun, ScorerError> {
         // These flags belong to this adapter: extra arguments must not turn a
         // verification into a sample, cohort, or a different scorer protocol.
         for arg in &self.extra_args {
@@ -228,18 +172,7 @@ impl ExternalScorer {
                 )));
             }
         }
-        let mut cmd = Command::new(&self.binary);
-        if cohort {
-            cmd.arg("--cohort");
-        }
-        if let ScorerMode::Sample { rate, phase } = mode {
-            cmd.arg("--sample-rate")
-                .arg(rate.to_string())
-                .arg("--sample-phase")
-                .arg(phase.to_string());
-        }
-        cmd.args(&self.extra_args).arg(creatures).arg(training);
-        self.run(&mut cmd)
+        Ok(self.runner().score_directory(creatures, training, mode)?)
     }
 }
 
@@ -266,7 +199,7 @@ pub(crate) fn validate_scores<'a>(
             )));
         }
     }
-    check_finite(scores)?;
+    core_scorer::check_finite(scores)?;
     if let Some(records) = full_records {
         for (id, result) in scores {
             if result.sample_rate.is_some() || records == 0 || result.record_count != records {
@@ -305,58 +238,11 @@ fn cohort_execution(stderr: &str) -> Result<CohortExecution, ScorerError> {
     ))
 }
 
-/// Parse scorer stdout; every entry must be finite and `baseline` must exist.
-pub fn parse_scorer_output(stdout: &str) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
-    struct UniqueScores;
-    impl<'de> serde::de::Visitor<'de> for UniqueScores {
-        type Value = BTreeMap<String, ScoreResult>;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("a map of unique creature stems to scorer results")
-        }
-
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut scores = BTreeMap::new();
-            while let Some((id, result)) = map.next_entry::<String, ScoreResult>()? {
-                if scores.insert(id.clone(), result).is_some() {
-                    return Err(serde::de::Error::custom(format!(
-                        "duplicate scorer result for `{id}`"
-                    )));
-                }
-            }
-            Ok(scores)
-        }
-    }
-    let mut de = serde_json::Deserializer::from_str(stdout.trim());
-    let parsed = serde::Deserializer::deserialize_map(&mut de, UniqueScores)
-        .map_err(|e| ScorerError::Malformed(e.to_string()))?;
-    de.end()
-        .map_err(|e| ScorerError::Malformed(e.to_string()))?;
-    if !parsed.contains_key("baseline") {
-        return Err(ScorerError::MissingBaseline);
-    }
-    check_finite(&parsed)?;
-    Ok(parsed)
-}
-
-/// Reject any non-finite score or error.
-pub fn check_finite(results: &BTreeMap<String, ScoreResult>) -> Result<(), ScorerError> {
-    for (k, v) in results {
-        if !v.score.is_finite() || !v.error.is_finite() {
-            return Err(ScorerError::NonFinite(k.clone()));
-        }
-    }
-    Ok(())
-}
-
 impl DirectoryScorer for ExternalScorer {
     fn supports_cohort(&self) -> Result<bool, ScorerError> {
         let mut cmd = Command::new(&self.binary);
         cmd.arg("--help");
-        let out = self.run(&mut cmd)?;
+        let out = self.runner().run(&mut cmd)?;
         Ok(String::from_utf8_lossy(&out.stdout)
             .split_whitespace()
             .any(|word| word == "--cohort"))
@@ -367,10 +253,10 @@ impl DirectoryScorer for ExternalScorer {
         creature_dir: &Path,
         training_dir: &Path,
     ) -> Result<CohortScores, ScorerError> {
-        let out = self.invoke(creature_dir, training_dir, ScorerMode::Full, true)?;
+        let run = self.invoke(creature_dir, training_dir, ScorerMode::Cohort)?;
         Ok(CohortScores {
-            scores: parse_scorer_output(&String::from_utf8_lossy(&out.stdout))?,
-            execution: cohort_execution(&String::from_utf8_lossy(&out.stderr))?,
+            scores: run.results,
+            execution: cohort_execution(&run.stderr)?,
         })
     }
 
@@ -380,8 +266,11 @@ impl DirectoryScorer for ExternalScorer {
         training_dir: &Path,
         mode: ScorerMode,
     ) -> Result<BTreeMap<String, ScoreResult>, ScorerError> {
-        let out = self.invoke(creature_dir, training_dir, mode, false)?;
-        parse_scorer_output(&String::from_utf8_lossy(&out.stdout))
+        // A cohort run always goes through the method that checks its note.
+        if mode == ScorerMode::Cohort {
+            return Ok(self.score_cohort(creature_dir, training_dir)?.scores);
+        }
+        Ok(self.invoke(creature_dir, training_dir, mode)?.results)
     }
 
     fn identity(&self) -> String {
@@ -395,54 +284,39 @@ impl DirectoryScorer for ExternalScorer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use neat_cli::scorer::parse_scorer_output;
 
     #[test]
-    fn parses_directory_output() {
-        let s = r#"{"baseline":{"score":0.9,"error":0.1,"complexityPenalty":1e-8,"recordCount":4,"timeTaken":0.1,"costName":"MSE"},
-                    "candidate-000":{"score":0.95,"error":0.05}}"#;
-        let m = parse_scorer_output(s).unwrap();
-        assert_eq!(m["baseline"].record_count, 4);
-        assert_eq!(m["candidate-000"].score, 0.95);
-        assert_eq!(m["baseline"].cost_name.as_deref(), Some("MSE"));
-    }
-
-    #[test]
-    fn missing_baseline_and_malformed_fail_closed() {
-        assert_eq!(
-            parse_scorer_output(r#"{"x":{"score":1,"error":0}}"#),
-            Err(ScorerError::MissingBaseline)
-        );
-        assert!(matches!(
-            parse_scorer_output("not json"),
-            Err(ScorerError::Malformed(_))
-        ));
-        assert!(matches!(
-            parse_scorer_output("{}"),
-            Err(ScorerError::MissingBaseline)
-        ));
-    }
-
-    #[test]
-    fn non_finite_is_rejected() {
-        // serde_json refuses NaN/∞ literals and out-of-range exponents at parse
-        // time (Malformed); a hand-built map exercises the explicit guard.
-        let s = r#"{"baseline":{"score":1e999,"error":0}}"#;
-        assert!(parse_scorer_output(s).is_err());
-        let mut m = BTreeMap::new();
-        m.insert(
-            "baseline".to_string(),
-            ScoreResult {
-                score: f64::NAN,
-                error: 0.0,
-                complexity_penalty: 0.0,
-                record_count: 0,
-                sample_rate: None,
-                gpu_backend: None,
-                cost_name: None,
-                time_taken: 0.0,
-            },
-        );
-        assert!(matches!(check_finite(&m), Err(ScorerError::NonFinite(_))));
+    fn every_runner_failure_keeps_its_meaning_and_message() {
+        use core_scorer::ScorerError as Core;
+        let failed = Core::Failed {
+            status: "exit 1".into(),
+            stderr: "bad flag".into(),
+        };
+        for (core, expected) in [
+            (Core::Spawn("x".into()), ScorerError::Spawn("x".into())),
+            (
+                failed,
+                ScorerError::Failed {
+                    status: "exit 1".into(),
+                    stderr: "bad flag".into(),
+                },
+            ),
+            (
+                Core::Malformed("x".into()),
+                ScorerError::Malformed("x".into()),
+            ),
+            (Core::MissingBaseline, ScorerError::MissingBaseline),
+            (
+                Core::NonFinite("c".into()),
+                ScorerError::NonFinite("c".into()),
+            ),
+        ] {
+            let message = core.to_string();
+            let mapped = ScorerError::from(core);
+            assert_eq!(mapped, expected);
+            assert_eq!(mapped.to_string(), message);
+        }
     }
 
     #[test]
@@ -453,19 +327,6 @@ mod tests {
             sc.score_directory(tmp.path(), tmp.path(), ScorerMode::Full),
             Err(ScorerError::Spawn(_))
         ));
-    }
-
-    #[test]
-    fn duplicate_results_are_malformed_instead_of_overwriting_a_score() {
-        let raw = r#"{"baseline":{"score":0.9,"error":0.1},"baseline":{"score":0.1,"error":0.9}}"#;
-        assert!(
-            matches!(parse_scorer_output(raw), Err(ScorerError::Malformed(ref m)) if m.contains("duplicate"))
-        );
-        assert_eq!(
-            parse_scorer_output(r#"{"baseline":{"score":0.9,"error":0.1}}"#).unwrap()["baseline"]
-                .score,
-            0.9
-        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 [package]
 name = "neat_ai_forests"
-version = "0.1.91"
+version = "0.1.92"
 edition = "2024"
 # NEAT-AI family Rust floor (NEAT-AI-core#747): keep equal to the
 # rust-toolchain.toml pin, so CI builds at the declared minimum and a newer
@@ -39,6 +39,9 @@ path = "src/lib.rs"
 # `scripts/hold-core-pin.sh` runs straight after `family-pins.sh` and holds the
 # tag below at the release Rebase carries, so the move never reaches the PR.
 neat-core = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.47.19" }
+# Cancel signals, the run logger and the scorer runner. It does not depend on
+# `neat-core`, so its tag may run ahead of the one above.
+neat-cli = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.47.19" }
 # Producer side of population re-entry: `PatchLog` files each accepted patch as
 # a v1 enhancement so Rebase can graft it onto a freshly fetched champion
 # (stSoftwareAU/NEAT-AI-Rebase#65).
@@ -47,12 +50,6 @@ clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rand = "0.9"
-sha2 = "0.10"
-
-# Graceful SIGINT/SIGTERM cancellation. Unix-only crate; the handler is
-# installed behind `cfg(unix)`.
-[target.'cfg(unix)'.dependencies]
-signal-hook = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 tempfile = "3"

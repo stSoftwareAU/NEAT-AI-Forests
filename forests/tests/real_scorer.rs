@@ -90,7 +90,7 @@ fn real_scorer_baseline_parity_and_if_graft_agree_with_local_forward_pass() {
         binary: bin,
         extra_args: vec!["--gpu".into(), "off".into()],
     };
-    let incumbent = neat_ai_forests::load_incumbent(&creature_path).unwrap();
+    let incumbent = neat_ai_forests::Incumbent::load(&creature_path).unwrap();
     let cfg = TrainingDataConfig::new(3, 1);
     let corpus = corpus_info(&train, &cfg).unwrap();
     let residuals =
@@ -784,7 +784,7 @@ fn cli_selects_exact_ranking_for_evolution_and_import_and_keeps_the_legacy_defau
                     .all(|c| c.exact_score.is_none())
             );
         }
-        let best = neat_ai_forests::load_incumbent(&out_dir.join("best.json")).unwrap();
+        let best = neat_ai_forests::Incumbent::load(&out_dir.join("best.json")).unwrap();
         assert!(
             best.creature
                 .neurons
