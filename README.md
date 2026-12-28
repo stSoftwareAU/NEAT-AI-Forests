@@ -860,11 +860,9 @@ NEAT-AI-Forests/
 │   │   ├── arms.rs            # unset family flags drawn per run, forests-arms tag (#147)
 │   │   ├── baseline.rs        # authoritative baseline + parity gate (#2)
 │   │   ├── bins.rs            # quantile-bin cache (#3)
-│   │   ├── cancel.rs          # SIGINT/SIGTERM cooperative cancellation
 │   │   ├── candidates.rs      # candidate population (#8)
 │   │   ├── compare.rs         # exact-ranking A/B verdict from two journals (#136)
 │   │   ├── config.rs          # ForestsConfig + validation
-│   │   ├── corpus.rs          # corpus identity + bounded-memory streaming
 │   │   ├── enhancements.rs    # accepted patches filed for Rebase (Rebase#65)
 │   │   ├── frozen.rs          # explicit one-value refit of a frozen synapse (#176)
 │   │   ├── graft.rs           # patch → IF structure on a clone (#7), validated (#39)
@@ -879,7 +877,6 @@ NEAT-AI-Forests/
 │   │   │   ├── prune.rs       # retention planning (#61)
 │   │   │   └── store.rs       # per-host JSON Lines I/O
 │   │   ├── linear.rs          # linear leaves: intercept + slope per side (#138)
-│   │   ├── log.rs             # stderr logging
 │   │   ├── meta.rs            # creature tag preservation
 │   │   ├── oblique.rs         # multi-feature linear splits (#14)
 │   │   ├── patch.rs           # re-exports Rebase's patch format (#7, #184)

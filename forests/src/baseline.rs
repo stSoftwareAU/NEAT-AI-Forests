@@ -243,7 +243,7 @@ pub mod fake {
                 });
             }
             if let Some(raw) = &self.raw_output {
-                return crate::scorer::parse_scorer_output(raw);
+                return Ok(neat_cli::scorer::parse_scorer_output(raw)?);
             }
             let mut paths: Vec<_> = std::fs::read_dir(creature_dir)
                 .map_err(|e| ScorerError::Spawn(e.to_string()))?
@@ -264,7 +264,7 @@ pub mod fake {
                     .map_err(|e| ScorerError::Malformed(e.to_string()))?;
                 let cfg = TrainingDataConfig::new(creature.input, creature.output);
                 let (stride, phase) = match mode {
-                    ScorerMode::Full => (1u64, 0u64),
+                    ScorerMode::Full | ScorerMode::Cohort => (1u64, 0u64),
                     ScorerMode::Sample { rate, phase } => {
                         ((1.0 / rate).round().max(1.0) as u64, phase)
                     }
@@ -309,7 +309,7 @@ pub mod fake {
                         record_count: n,
                         sample_rate: match mode {
                             ScorerMode::Sample { rate, .. } => Some(rate),
-                            ScorerMode::Full => None,
+                            ScorerMode::Full | ScorerMode::Cohort => None,
                         },
                         gpu_backend: Some("fake".into()),
                         cost_name: Some("MSE".into()),

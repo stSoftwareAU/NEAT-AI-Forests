@@ -30,7 +30,7 @@ use crate::config::ForestsConfig;
 use crate::corpus::{CorpusInfo, corpus_info};
 use crate::enhancements::EnhancementLog;
 use crate::histogram::{HistogramSet, search_stumps};
-use crate::incumbent::{Incumbent, load_incumbent, now_unix};
+use crate::incumbent::{Incumbent, now_unix};
 use crate::journal::{
     CacheState, CandidateRecord, ExperimentRecord, JournalLine, SummaryRecord, append_journal_line,
 };
@@ -306,7 +306,7 @@ pub fn run_forests(
     let exact_ranking =
         resolve_exact_ranking(cfg.ranking_mode, scorer).map_err(|e| e.to_string())?;
     // Load before anything is written: a bad creature produces no output dir.
-    let incumbent = load_incumbent(&cfg.creature).map_err(|e| e.to_string())?;
+    let incumbent = Incumbent::load(&cfg.creature).map_err(|e| e.to_string())?;
     let creature_cfg = TrainingDataConfig::new(incumbent.creature.input, incumbent.creature.output);
     let corpus: CorpusInfo = corpus_info(&cfg.training_data, &creature_cfg)?;
     log::info(&format!(
@@ -1689,7 +1689,7 @@ pub fn run_forests(
         stop_reason,
         seed,
         wall_ms,
-        final_checksum: state.incumbent.checksum,
+        final_checksum: state.incumbent.checksum.clone(),
         scorer_failures,
         enhancements_path,
     })
@@ -3202,8 +3202,13 @@ pub(crate) mod tests {
             crate::scorer::ScorerError,
         > {
             match mode {
-                crate::scorer::ScorerMode::Full => NoBetterScorer(LocalMseScorer::new())
-                    .score_directory(creature_dir, training_dir, mode),
+                crate::scorer::ScorerMode::Full | crate::scorer::ScorerMode::Cohort => {
+                    NoBetterScorer(LocalMseScorer::new()).score_directory(
+                        creature_dir,
+                        training_dir,
+                        mode,
+                    )
+                }
                 _ => self.0.score_directory(creature_dir, training_dir, mode),
             }
         }

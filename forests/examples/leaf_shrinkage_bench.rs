@@ -23,7 +23,7 @@ use neat_ai_forests::report::report_from_journal;
 use neat_ai_forests::residuals::compute_residuals;
 use neat_ai_forests::scorer::ExternalScorer;
 use neat_ai_forests::shrinkage::LeafShrinkageMode;
-use neat_ai_forests::{CancelToken, load_incumbent, run_forests};
+use neat_ai_forests::{CancelToken, Incumbent, run_forests};
 use neat_core::training_data::TrainingDataConfig;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -103,7 +103,7 @@ fn write_corpus(dir: &Path, recs: &[(Vec<f32>, Vec<f32>)]) -> Result<(), String>
 }
 
 fn mse(creature: &Path, corpus: &Path) -> Result<f64, String> {
-    let incumbent = load_incumbent(creature).map_err(|e| e.to_string())?;
+    let incumbent = Incumbent::load(creature).map_err(|e| e.to_string())?;
     let info =
         corpus_info(corpus, &TrainingDataConfig::new(INPUTS, 1)).map_err(|e| e.to_string())?;
     let cache = compute_residuals(&incumbent, corpus, &info, 4096, 2).map_err(|e| e.to_string())?;

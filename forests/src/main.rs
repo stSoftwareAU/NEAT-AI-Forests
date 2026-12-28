@@ -329,6 +329,7 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    log::init("FORESTS_NO_COLOR");
     let cli = Cli::parse();
     if let Some(Command::PruneLearnings {
         dir,

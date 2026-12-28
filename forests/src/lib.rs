@@ -35,11 +35,9 @@
 pub mod arms;
 pub mod baseline;
 pub mod bins;
-pub mod cancel;
 pub mod candidates;
 pub mod compare;
 pub mod config;
-pub mod corpus;
 pub mod enhancements;
 pub mod frozen;
 pub mod graft;
@@ -49,7 +47,6 @@ pub mod incumbent;
 pub mod journal;
 pub mod learnings;
 pub mod linear;
-pub mod log;
 pub mod meta;
 pub mod oblique;
 pub mod patch;
@@ -71,19 +68,20 @@ pub mod xgboost;
 
 pub use baseline::{AuthoritativeBaseline, ParityPolicy, establish_baseline};
 pub use bins::{BinCache, BinCacheError, DEFAULT_BINS, ensure_bin_cache};
-pub use cancel::CancelToken;
 pub use candidates::{Candidate, CandidateConfig, generate_candidates};
 pub use compare::{AbComparison, AbVerdict, compare_journals};
 pub use config::{ForestsConfig, GraftConstants, GrowthPolicy};
-pub use corpus::{CorpusInfo, corpus_info};
 pub use enhancements::EnhancementLog;
 pub use graft::{GraftError, graft_patch, graft_patch_with};
 pub use histogram::{
     BinnedChunk, ChunkSource, HistogramSet, SearchControls, StumpCandidate, StumpKind,
     search_stumps,
 };
-pub use incumbent::{Incumbent, IncumbentError, load_incumbent};
+pub use incumbent::{Incumbent, IncumbentError};
 pub use journal::{CacheState, JournalLine, append_journal_line, read_journal};
+pub use neat_cli::cancel::{self, CancelToken};
+pub use neat_cli::log;
+pub use neat_core::corpus::{self, CorpusInfo, corpus_info};
 pub use patch::{Condition, Node, Patch, Provenance, Term};
 pub use promote::{PromoteConfig, PromotionOutcome, ScreenOutcome, screen_and_promote};
 pub use report::{JournalReport, report_from_journal};
