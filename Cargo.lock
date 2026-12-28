@@ -317,8 +317,8 @@ dependencies = [
 
 [[package]]
 name = "neat-cli"
-version = "0.50.4"
-source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.50.4#f1dbb4419b4ae342db2c07f3a151d9f490996cde"
+version = "0.50.5"
+source = "git+https://github.com/stSoftwareAU/NEAT-AI-core?tag=v0.50.5#925d6e7427fe8ea59a5459f4a9debf388b15ec46"
 dependencies = [
  "serde",
  "serde_json",
@@ -348,7 +348,7 @@ version = "0.1.95"
 dependencies = [
  "clap",
  "neat-ai-rebase",
- "neat-cli 0.50.4",
+ "neat-cli 0.50.5",
  "neat-core",
  "rand",
  "serde",
