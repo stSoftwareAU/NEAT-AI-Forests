@@ -1,6 +1,6 @@
 [package]
 name = "neat_ai_forests"
-version = "0.1.98"
+version = "0.1.99"
 edition = "2024"
 # NEAT-AI family Rust floor (NEAT-AI-core#747): keep equal to the
 # rust-toolchain.toml pin, so CI builds at the declared minimum and a newer
@@ -41,7 +41,7 @@ path = "src/lib.rs"
 neat-core = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.50.3" }
 # Cancel signals, the run logger and the scorer runner. It does not depend on
 # `neat-core`, so its tag may run ahead of the one above.
-neat-cli = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.50.8" }
+neat-cli = { git = "https://github.com/stSoftwareAU/NEAT-AI-core", tag = "v0.50.14" }
 # Producer side of population re-entry: `PatchLog` files each accepted patch as
 # a v1 enhancement so Rebase can graft it onto a freshly fetched champion
 # (stSoftwareAU/NEAT-AI-Rebase#65).
