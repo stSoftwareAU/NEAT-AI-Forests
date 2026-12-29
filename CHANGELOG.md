@@ -7,6 +7,10 @@ All notable changes to NEAT-AI-Forests are recorded here. The format follows
 
 ### Security
 
+- **The secret scan is now NEAT-AI-core's shared one (NEAT-AI-core#1116).**
+  `gitleaks.yml` calls core's action, so the whole family runs one pinned
+  gitleaks version (now 8.30.1) and Dependabot moves it. A scan that cannot see
+  the pull request's commits, or that has no rules, fails.
 - **The Semgrep scan is now NEAT-AI-core's shared one (NEAT-AI-core#1106).**
   `semgrep.yml` calls core's action, so the whole family runs one pinned Semgrep
   version (now 1.175.0) and Dependabot moves it. A Docker Hub
