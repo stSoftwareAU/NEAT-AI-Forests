@@ -406,7 +406,7 @@ fn read_condition(
             return None;
         }
     }
-    (any && !terms.is_empty()).then(|| Condition {
+    (any && !terms.is_empty()).then_some(Condition {
         terms,
         threshold: (-constant) as f32,
     })
